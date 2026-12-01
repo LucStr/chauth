@@ -141,7 +141,7 @@ instances:
 
 	forged := strings.Split(shared.Issuer.Token(chtest.Claims{}), ".")
 	forged[2] = base64.RawURLEncoding.EncodeToString([]byte("not the signature"))
-	write("prod.json", `{"access_token":"`+shared.Issuer.Token(chtest.Claims{Scope: "clickhouse:write"})+`"}`)
+	write("prod.json", `{"access_token":"`+shared.Issuer.Token(chtest.Claims{Details: chtest.Consent("write")})+`"}`)
 	write("test.json", `{"access_token":"`+shared.Issuer.Token(chtest.Claims{})+`"}`)
 	write("stale.json", `{"access_token":"`+shared.Issuer.Token(chtest.Claims{Expired: true})+`"}`)
 	write("stale.status", "the token expired; reconnect your account\n")

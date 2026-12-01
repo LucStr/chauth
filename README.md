@@ -27,7 +27,7 @@ ClickHouse client ──▶ chauth connect ──TLS──▶ chauth serve ─�
    connection or request over TLS with the token as the password or bearer.
 2. **`chauth serve`** verifies the token against the issuer (signature, issuer, audience, expiry,
    client allowlist), reads the user and groups, and evaluates the `ChRole` / `ChRoleBinding` rules,
-   capped by the token's scope (`clickhouse:read` or `clickhouse:write`).
+   narrowed by the token's `authorization_details` (read only for a token without them).
 3. It creates or reuses a **temp user** `chauth_tmp_<sub8>_<nonce><rand6>` with `VALID UNTIL`, an
    optional `HOST IP`, `log_comment = '<user>' CONST` (and `readonly = 2 CONST` at read level) and
    the upstream roles the rules give, then logs in upstream as it. `system.query_log` shows one
@@ -86,7 +86,7 @@ The image runs as non-root and needs no writable filesystem. `GET :8080/healthz`
 process runs, `GET :8080/readyz` once the issuer's keys and a valid rules set are loaded and every
 instance passed a self-test: create a temp user with every role chauth can grant, log in as it, drop it
 ([readiness](docs/config.md#readiness)). On the HTTPS port, `GET /.well-known/chauth` publishes the
-addresses, issuer, audience, scopes and instances for connectors, `GET /v1/access` with a bearer
+addresses, issuer, audience, scopes, details type and instances for connectors, `GET /v1/access` with a bearer
 token lists what that token reaches, `GET /v1/tables?db=<db>` lists a database's tables with row
 estimates for a token that reaches it, and `GET /ping` answers `Ok.` without a token
 ([shapes](docs/config.md#discovery-and-access)). Every native connection logs a `connect` line when
@@ -208,7 +208,8 @@ invalid set: serve is not ready at startup and keeps the last valid set at reloa
 keep `ChRole`s without bindings.
 
 Every configured database also has built-in roles `<instance>.<db>.read` and `<instance>.<db>.write`.
-The level a binding gives is capped by the token's scope. Details, the serve config and the connect
+The level a binding gives is narrowed by the token's `authorization_details` rows, and capped at read
+for a token without them; the OAuth scope a token carries never decides access. Details, the serve config and the connect
 config: [`docs/config.md`](docs/config.md).
 
 ## Security notes

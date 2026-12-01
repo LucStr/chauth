@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -40,14 +41,16 @@ type EnvConfig struct {
 
 // TokenConfig is either a browser login or a file; there is no way to run a command (ADR 0004).
 type TokenConfig struct {
-	Login      string `json:"login,omitempty"`
-	Issuer     string `json:"issuer,omitempty"`
-	ClientID   string `json:"clientId,omitempty"`
-	Resource   string `json:"resource,omitempty"`
-	Scope      string `json:"scope,omitempty"`
-	File       string `json:"file,omitempty"`
-	Field      string `json:"field,omitempty"`
-	StatusFile string `json:"statusFile,omitempty"`
+	Login    string `json:"login,omitempty"`
+	Issuer   string `json:"issuer,omitempty"`
+	ClientID string `json:"clientId,omitempty"`
+	Resource string `json:"resource,omitempty"`
+	Scope    string `json:"scope,omitempty"`
+	// AuthorizationDetails is sent on the authorize request; without it serve gives a token read only.
+	AuthorizationDetails json.RawMessage `json:"authorizationDetails,omitempty"`
+	File                 string          `json:"file,omitempty"`
+	Field                string          `json:"field,omitempty"`
+	StatusFile           string          `json:"statusFile,omitempty"`
 }
 
 // LoadFile reads connect.yaml; a missing file is an empty config.
@@ -104,6 +107,10 @@ func (f *File) Validate() error {
 		case t.Login == "browser":
 			if t.Issuer == "" || t.ClientID == "" {
 				errs = append(errs, fmt.Errorf("environment %s: a browser login needs issuer and clientId", name))
+			}
+			var rows []json.RawMessage
+			if t.AuthorizationDetails != nil && (json.Unmarshal(t.AuthorizationDetails, &rows) != nil || rows == nil) {
+				errs = append(errs, fmt.Errorf("environment %s: token.authorizationDetails must be a list", name))
 			}
 		case t.Login != "":
 			errs = append(errs, fmt.Errorf("environment %s: token.login must be browser, got %s", name, t.Login))

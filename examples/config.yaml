@@ -19,9 +19,10 @@ oidc:
   usernameCaseInsensitive: true   # privileged bindings are safer on groups than on individual names
   groupsClaim: groups
   groupsPrefix: ""
-  scopes:
-    read: clickhouse:read      # caps access at read
-    write: clickhouse:write    # allows write where a binding grants it
+  scopes:                      # what connectors ask the issuer for; never decides access
+    read: clickhouse:read
+    write: clickhouse:write
+  detailsType: clickhouse      # authorization_details row type: rows narrow access, none caps it at read
   clientIdClaim: client_id     # falls back to azp
 
 rbac:

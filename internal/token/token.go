@@ -27,7 +27,6 @@ type Claims struct {
 	Username string
 	// Groups carry the configured prefix.
 	Groups []string
-	Scopes []string
 	Expiry time.Time
 	// Details are the authorization_details rows for chauth; nil when the token has no such claim.
 	Details []Detail
@@ -39,7 +38,10 @@ type Verifier struct {
 	keys     atomic.Pointer[keySet]
 }
 
-func NewVerifier(cfg config.OIDC) *Verifier { return &Verifier{cfg: cfg} }
+func NewVerifier(cfg config.OIDC) *Verifier {
+	cfg.ApplyDefaults()
+	return &Verifier{cfg: cfg}
+}
 
 // Start runs OIDC discovery and a first JWKS fetch, retrying until both succeed or ctx ends.
 func (v *Verifier) Start(ctx context.Context, log *slog.Logger) {
@@ -234,21 +236,14 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	if c.Username == "" {
 		return Claims{}, fmt.Errorf("%w: no %s claim", ErrDenied, v.cfg.UsernameClaim)
 	}
-	groups, err := stringList(all[v.cfg.GroupsClaim], false)
+	groups, err := stringList(all[v.cfg.GroupsClaim])
 	if err != nil {
 		return Claims{}, fmt.Errorf("%w: claim %s: %v", ErrDenied, v.cfg.GroupsClaim, err)
 	}
 	for _, g := range groups {
 		c.Groups = append(c.Groups, v.cfg.GroupsPrefix+g)
 	}
-	scope := all["scope"]
-	if scope == nil {
-		scope = all["scp"]
-	}
-	if c.Scopes, err = stringList(scope, true); err != nil {
-		return Claims{}, fmt.Errorf("%w: claim scope: %v", ErrDenied, err)
-	}
-	if c.Details, err = details(tok, v.cfg.Audience); err != nil {
+	if c.Details, err = details(tok, v.cfg.DetailsType, v.cfg.Audience); err != nil {
 		return Claims{}, fmt.Errorf("%w: claim %s: %v", ErrDenied, DetailsClaim, err)
 	}
 	if c.Details == nil && slices.Contains(v.cfg.RequireDetailsClients, c.ClientID) {
@@ -258,7 +253,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 }
 
 // details reads the claim from the raw payload, so its key must be spelled exactly and appear once.
-func details(tok *oidc.IDToken, audience string) ([]Detail, error) {
+func details(tok *oidc.IDToken, typ, audience string) ([]Detail, error) {
 	var payload json.RawMessage
 	if err := tok.Claims(&payload); err != nil {
 		return nil, err
@@ -279,7 +274,7 @@ func details(tok *oidc.IDToken, audience string) ([]Detail, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	return ParseDetails(raw, DetailsType, audience)
+	return ParseDetails(raw, typ, audience)
 }
 
 func reason(err error) string {
@@ -298,16 +293,12 @@ func reason(err error) string {
 	}
 }
 
-// stringList reads a claim that is an array of strings or a single string; split breaks the string
-// on spaces (the OAuth scope format), otherwise it is one entry.
-func stringList(v any, split bool) ([]string, error) {
+// stringList reads a claim that is an array of strings or a single string, which is one entry.
+func stringList(v any) ([]string, error) {
 	switch v := v.(type) {
 	case nil:
 		return nil, nil
 	case string:
-		if split {
-			return strings.Fields(v), nil
-		}
 		if v == "" {
 			return nil, nil
 		}

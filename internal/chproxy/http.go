@@ -309,8 +309,9 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 	d := chapi.Discovery{
 		Native: joinHostPort(host, s.cfg.Listen.Native), HTTP: "https://" + joinHostPort(host, s.cfg.Listen.HTTP),
 		Issuer: s.cfg.OIDC.Issuer, Audience: s.cfg.OIDC.Audience,
-		Scopes:     chapi.Scopes{Read: s.cfg.OIDC.Scopes.Read, Write: s.cfg.OIDC.Scopes.Write},
-		AccessHelp: s.cfg.AccessHelp, Instances: []chapi.Instance{},
+		Scopes:      chapi.Scopes{Read: s.cfg.OIDC.Scopes.Read, Write: s.cfg.OIDC.Scopes.Write},
+		DetailsType: s.cfg.OIDC.DetailsType,
+		AccessHelp:  s.cfg.AccessHelp, Instances: []chapi.Instance{},
 	}
 	for _, in := range s.cfg.Instances {
 		d.Instances = append(d.Instances, chapi.Instance{Name: in.Name, Databases: in.Databases, Roles: nonNil(in.Roles)})
@@ -347,9 +348,8 @@ func (s *Server) bearer(w http.ResponseWriter, r *http.Request) (*rbac.Policy, t
 }
 
 func (s *Server) reachOf(p *rbac.Policy, claims token.Claims, in chconfig.Instance) reach {
-	scopeCap := rbac.ScopeCap(claims.Scopes, s.cfg.OIDC.Scopes.Read, s.cfg.OIDC.Scopes.Write)
 	who := rbac.Who{User: claims.Username, Groups: claims.Groups, FoldUser: s.cfg.OIDC.FoldUsername()}
-	return reachOf(p, who, in, scopeCap, claims.Details, s.instances[in.Name].grants())
+	return reachOf(p, who, in, claims.Details, s.instances[in.Name].grants())
 }
 
 func (s *Server) access(w http.ResponseWriter, r *http.Request) {

@@ -24,13 +24,15 @@ const (
 // Discovery is the body of GET DiscoveryPath.
 type Discovery struct {
 	// Native and HTTP are the request's host with serve's listen ports.
-	Native     string     `json:"native"`
-	HTTP       string     `json:"http"`
-	Issuer     string     `json:"issuer"`
-	Audience   string     `json:"audience"`
-	Scopes     Scopes     `json:"scopes"`
-	Instances  []Instance `json:"instances"`
-	AccessHelp string     `json:"access_help,omitempty"`
+	Native   string `json:"native"`
+	HTTP     string `json:"http"`
+	Issuer   string `json:"issuer"`
+	Audience string `json:"audience"`
+	Scopes   Scopes `json:"scopes"`
+	// DetailsType is the authorization_details type a connector asks for; empty means clickhouse.
+	DetailsType string     `json:"details_type,omitempty"`
+	Instances   []Instance `json:"instances"`
+	AccessHelp  string     `json:"access_help,omitempty"`
 }
 
 type Scopes struct {
@@ -44,7 +46,7 @@ type Instance struct {
 	Roles     []string `json:"roles"`
 }
 
-// Access is what a token reaches on one instance after the scope cap. Level is the temp user's
+// Access is what a token reaches on one instance after its authorization_details. Level is the temp user's
 // level there: write when any database or named role is reached at write.
 type Access struct {
 	Instance  string           `json:"instance"`

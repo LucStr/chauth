@@ -11,11 +11,8 @@ import (
 	"unicode"
 )
 
-// DetailsClaim holds RFC 9396 authorization details; DetailsType is the type chauth acts on.
-const (
-	DetailsClaim = "authorization_details"
-	DetailsType  = "clickhouse"
-)
+// DetailsClaim holds RFC 9396 authorization details.
+const DetailsClaim = "authorization_details"
 
 // Detail is one authorization_details row: consent rows carry Actions, run-intent rows carry Tables.
 type Detail struct {

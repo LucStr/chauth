@@ -1,5 +1,7 @@
 # Tokens narrow access with authorization_details; run tables are granted directly
 
+Superseded in part by [0008](0008-details-decide-not-scope.md): the scope no longer caps anything; the rest stands.
+
 Role bindings say the most a person may reach, and the scope caps it at read or write for every database at once. A token can now say less: the `authorization_details` claim (RFC 9396, type `clickhouse`) holds consent rows (`identifier` `*` or a database, `actions` read or write) and run rows (a database with `tables` and verbs). chauth caps by bindings ∩ scope cap ∩ the rows in the token, so a row never adds anything, and the bindings stay the ceiling. A consent row in the same token caps the verbs of that database's run rows; a narrowed run token carries only run rows, and keeping the run within consent is the issuer's check ([0002](0002-authorization-as-code.md)). The issuer decides which rows a token carries; chauth only reads them, so nothing deployment-specific enters the code ([0003](0003-nothing-deployment-specific.md)).
 
 The claim fails closed. Only an absent claim is no claim; `null` or a non-array refuses the token. An unknown field in a row refuses the token, so a restriction the issuer adds later can never be silently ignored by an older chauth; a database without a row is not reached; a token without the claim gets exactly what it got before. The identifier is the bare database name, applied on every instance that serves it, because the issuer knows audiences, not instances.

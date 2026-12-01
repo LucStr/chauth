@@ -297,8 +297,7 @@ type Decision struct {
 	Instance string
 	Database string
 	// Level is the temp user's level: write when any database or named role is reached at write.
-	Level    rbac.Level
-	ScopeCap rbac.Level
+	Level rbac.Level
 	// Roles are the upstream roles of the temp user, sorted.
 	Roles []string
 	// Tables are the temp user's direct table privileges, from the token's run intent.
@@ -349,13 +348,7 @@ func (s *Server) decide(ctx context.Context, raw, target string, a *attempt) (*i
 		return nil, d, &failure{kind: unavailable, msg: "chauth: access rules are not loaded"}
 	}
 	who := rbac.Who{User: claims.Username, Groups: claims.Groups, FoldUser: s.cfg.OIDC.FoldUsername()}
-	d.ScopeCap = rbac.ScopeCap(claims.Scopes, s.cfg.OIDC.Scopes.Read, s.cfg.OIDC.Scopes.Write)
-	a.scopeCap = d.ScopeCap.String()
-	if d.ScopeCap == rbac.None {
-		return nil, d, &failure{kind: denied, forbidden: true,
-			msg: fmt.Sprintf("chauth: token has neither the %s nor the %s scope", s.cfg.OIDC.Scopes.Read, s.cfg.OIDC.Scopes.Write)}
-	}
-	r := reachOf(policy, who, cfgIn, d.ScopeCap, claims.Details, in.grants())
+	r := reachOf(policy, who, cfgIn, claims.Details, in.grants())
 	d.Roles, d.Bindings, d.Level, d.Tables = cfgIn.UpstreamRoles(r.Granted), r.Bindings, r.level, r.tables
 	a.bindings, a.roles, a.level, a.tables = d.Bindings, d.Roles, d.Level.String(), tableNames(d.Tables)
 	if db != chconfig.DefaultDatabase && r.Databases[db] == rbac.None && !slices.Contains(cfgIn.Databases, db) {
@@ -371,8 +364,8 @@ func (s *Server) decide(ctx context.Context, raw, target string, a *attempt) (*i
 	return in, d, nil
 }
 
-// reach is what one token gets on one instance: the bindings capped by scope and readOnlyDatabases,
-// narrowed by the token's authorization_details. Databases reached only through tables are not in Databases.
+// reach is what one token gets on one instance: the bindings capped by readOnlyDatabases and
+// narrowed by the token's authorization_details, at most read without them. Databases reached only through tables are not in Databases.
 type reach struct {
 	rbac.Granted
 	tables []rbac.TableGrant
@@ -384,14 +377,14 @@ type reach struct {
 // grants are in's upstream grants and row policies, nil before the first read.
 func (in *instance) grants() *rbac.Upstream { return in.upstream.Load() }
 
-func reachOf(p *rbac.Policy, who rbac.Who, in chconfig.Instance, scopeCap rbac.Level, details []token.Detail, upstream *rbac.Upstream) reach {
+func reachOf(p *rbac.Policy, who rbac.Who, in chconfig.Instance, details []token.Detail, upstream *rbac.Upstream) reach {
 	// Bindings stay as the rules gave them, before authorization_details removed any database.
-	r := reach{Granted: grants(p, who, in, scopeCap), denied: map[string]string{}}
-	roleCap := rbac.RoleCap(scopeCap, details)
+	r := reach{Granted: grants(p, who, in, rbac.TokenCap(details)), denied: map[string]string{}}
+	roleCap := rbac.RoleCap(details)
 	if details != nil {
 		r.Roles = p.Grants(who, in.Name, roleCap).Roles
 		for db, lv := range r.Databases {
-			acc, err := rbac.Effective(lv, scopeCap, details, db)
+			acc, err := rbac.Effective(lv, details, db)
 			switch {
 			case err != nil:
 				r.denied[db] = err.Error()
@@ -434,9 +427,9 @@ func tableNames(ts []rbac.TableGrant) []string {
 	return out
 }
 
-// grants is what who reaches on in after the scope cap, with every read-only database at most read.
-func grants(p *rbac.Policy, who rbac.Who, in chconfig.Instance, scopeCap rbac.Level) rbac.Granted {
-	g := p.Grants(who, in.Name, scopeCap)
+// grants is what who reaches on in under tokenCap, with every read-only database at most read.
+func grants(p *rbac.Policy, who rbac.Who, in chconfig.Instance, tokenCap rbac.Level) rbac.Granted {
+	g := p.Grants(who, in.Name, tokenCap)
 	for db, lv := range g.Databases {
 		g.Databases[db] = in.Cap(db, lv)
 	}
@@ -444,8 +437,8 @@ func grants(p *rbac.Policy, who rbac.Who, in chconfig.Instance, scopeCap rbac.Le
 }
 
 // level is write when a database or a named role is reached at write; a named role counts as write
-// when only the write scope cap reaches it.
-func level(p *rbac.Policy, who rbac.Who, instance string, scopeCap rbac.Level, g rbac.Granted) rbac.Level {
+// when only a write role cap reaches it.
+func level(p *rbac.Policy, who rbac.Who, instance string, roleCap rbac.Level, g rbac.Granted) rbac.Level {
 	lv := rbac.None
 	for _, l := range g.Databases {
 		lv = max(lv, l)
@@ -454,7 +447,7 @@ func level(p *rbac.Policy, who rbac.Who, instance string, scopeCap rbac.Level, g
 		return lv
 	}
 	lv = max(lv, rbac.Read)
-	if scopeCap == rbac.Write {
+	if roleCap == rbac.Write {
 		atRead := p.Grants(who, instance, rbac.Read).Roles
 		for _, r := range g.Roles {
 			if !slices.Contains(atRead, r) {
@@ -497,7 +490,7 @@ func (s *Server) leave(subject string) {
 type attempt struct {
 	protocol, sub, user, clientID, instance, db, tempUser string
 	groups, bindings, roles, tables                       []string
-	level, scopeCap                                       string
+	level                                                 string
 	status                                                int
 }
 
@@ -522,7 +515,6 @@ func (s *Server) begin(parent context.Context, protocol string) (context.Context
 			attribute.StringSlice("chauth.roles", a.roles),
 			attribute.StringSlice("chauth.tables", a.tables),
 			attribute.String("chauth.level", a.level),
-			attribute.String("chauth.scope_cap", a.scopeCap),
 			attribute.String("chauth.decision", decision),
 			attribute.String("chauth.reason", reason),
 			attribute.String("chauth.temp_user", a.tempUser),
@@ -537,7 +529,7 @@ func (s *Server) begin(parent context.Context, protocol string) (context.Context
 		}
 		span.End()
 		args := []any{"sub", a.sub, "user", a.user, "groups", a.groups, "client_id", a.clientID,
-			"instance", a.instance, "db", a.db, "bindings", a.bindings, "roles", a.roles, "tables", a.tables, "level", a.level, "scope_cap", a.scopeCap,
+			"instance", a.instance, "db", a.db, "bindings", a.bindings, "roles", a.roles, "tables", a.tables, "level", a.level,
 			"decision", decision, "reason", reason, "temp_user", a.tempUser, "protocol", a.protocol, "duration_ms", time.Since(start).Milliseconds()}
 		if a.status != 0 {
 			args = append(args, "status", a.status)

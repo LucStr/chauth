@@ -23,6 +23,20 @@ func (e *Env) Discovery(ctx context.Context) (*chapi.Discovery, error) {
 	return &d, getJSON(ctx, e.HTTP, e.api(chapi.DiscoveryPath), "", &d)
 }
 
+// BuildAuthorizationDetails is the authorization_details a login asks for: one row on every database
+// of d's audience, read or write; a write row needs the write scope in the same request.
+func BuildAuthorizationDetails(d *chapi.Discovery, write bool) string {
+	typ, action := d.DetailsType, "read"
+	if typ == "" {
+		typ = "clickhouse"
+	}
+	if write {
+		action = "write"
+	}
+	b, _ := json.Marshal([]map[string]any{{"type": typ, "locations": []string{d.Audience}, "identifier": "*", "actions": []string{action}}})
+	return string(b)
+}
+
 // Access lists what this environment's token reaches.
 func (e *Env) Access(ctx context.Context) ([]chapi.Access, error) {
 	tok, err := e.Tokens.Token(ctx)

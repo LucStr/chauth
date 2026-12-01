@@ -9,11 +9,11 @@ The proxy that accepts a database token as a ClickHouse password (native) or bea
 _Avoid_: clickhouse proxy, ch-gate, gateway
 
 **Database token**:
-A short-lived OIDC access token for chauth's audience that proves who the holder is (user and groups) and carries a database scope; it lists no grants.
+A short-lived OIDC access token for chauth's audience that proves who the holder is (user and groups) and may carry authorization details; it lists no grants.
 _Avoid_: JWT, credential
 
 **Database scope**:
-The OAuth scope `clickhouse:read` or `clickhouse:write` a token was issued with; chauth caps the access from role bindings by it.
+The OAuth scope `clickhouse:read` or `clickhouse:write` a connector asks the issuer for, so it issues a token for chauth's audience; it never decides access, authorization details do.
 _Avoid_: agent ceiling, agent limit
 
 **Database grant**:
@@ -29,7 +29,7 @@ A `ChRole` chauth provides without YAML: `<instance>.<db>.read|write` for every 
 _Avoid_: default role, system role
 
 **Authorization details**:
-The token's `authorization_details` rows that narrow what its bindings give: consent rows per database (read or write) and run rows naming tables and verbs.
+The token's `authorization_details` rows that narrow what its bindings give: consent rows per database (read or write) and run rows naming tables and verbs. A token without them reaches at most read.
 _Avoid_: token grants, permissions claim
 
 **Table grant**:
