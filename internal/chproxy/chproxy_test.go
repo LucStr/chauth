@@ -1331,10 +1331,9 @@ func TestUpstreamUnreachable(t *testing.T) {
 	tok := shared.Issuer.Token(chtest.Claims{})
 	ctx := context.Background()
 
-	h := start(t, coreRead, nil)
-	in := h.srv.instances["main"]
-	in.cfg.Native = deadAddr
-	in.httpURL, _ = url.Parse("https://" + deadAddr)
+	// Native goes in before Start: the instance watcher copies in.cfg, so a later write races it.
+	h := start(t, coreRead, func(c *chconfig.Config) { c.Instances[0].Native = deadAddr })
+	h.srv.instances["main"].httpURL, _ = url.Parse("https://" + deadAddr)
 	if _, err := h.nativeOpen(ctx, "core", tok, nil); nativeCode(err) != chwire.CodeNetworkError {
 		t.Errorf("native with the data port gone: %v, want code 210", err)
 	}
