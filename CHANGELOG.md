@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
 
 - Breaking: the token's scope no longer decides access ([ADR 0008](docs/adr/0008-details-decide-not-scope.md)).
   Access is bindings ∩ `authorization_details`; a token without the claim reaches at most read, so a
