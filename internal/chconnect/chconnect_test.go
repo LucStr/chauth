@@ -657,3 +657,22 @@ func TestNativeHelloInTwoWrites(t *testing.T) {
 		t.Fatal("no Hello forwarded")
 	}
 }
+
+func TestBuildAuthorizationDetails(t *testing.T) {
+	tests := []struct {
+		name  string
+		d     chapi.Discovery
+		write bool
+		want  string
+	}{
+		{"read", chapi.Discovery{Audience: "https://ch.example.com", DetailsType: "ch"}, false,
+			`[{"actions":["read"],"identifier":"*","locations":["https://ch.example.com"],"type":"ch"}]`},
+		{"write, type missing from discovery", chapi.Discovery{Audience: "https://ch.example.com"}, true,
+			`[{"actions":["write"],"identifier":"*","locations":["https://ch.example.com"],"type":"clickhouse"}]`},
+	}
+	for _, tt := range tests {
+		if got := BuildAuthorizationDetails(&tt.d, tt.write); got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)
+		}
+	}
+}

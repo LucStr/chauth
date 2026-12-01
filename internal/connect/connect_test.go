@@ -121,6 +121,9 @@ func TestValidate(t *testing.T) {
 		{"plain http server", func(f *File) { f.Environments["prod"].HTTPServer = "http://ch:8123" }, "must be an https:// URL"},
 		{"login and file", func(f *File) { f.Environments["prod"].Token.Login = "browser" }, "token has both login and file"},
 		{"browser login without issuer", func(f *File) { f.Environments["prod"].Token = TokenConfig{Login: "browser"} }, "needs issuer and clientId"},
+		{"authorizationDetails not a list", func(f *File) {
+			f.Environments["prod"].Token = TokenConfig{Login: "browser", Issuer: "https://i", ClientID: "c", AuthorizationDetails: []byte(`{"type":"clickhouse"}`)}
+		}, "authorizationDetails must be a list"},
 		{"no token source", func(f *File) { f.Environments["prod"].Token = TokenConfig{} }, "token needs login: browser or a file"},
 		{"listener without env", func(f *File) { f.Listeners = []Listener{{Listen: "127.0.0.1:9001"}} }, `no environment ""`},
 		{"listener without ports", func(f *File) { f.Listeners = []Listener{{Env: "prod"}} }, "needs listen, listenHTTP or both"},

@@ -43,11 +43,20 @@ func actionsLevel(actions []string) Level {
 	return None
 }
 
-// Effective narrows granted, capped by scopeCap, by the token's authorization_details on db; nil
-// details is a token without the claim. The consent rows for db win over "*" ones and cap the level;
+// TokenCap is the most a token's bindings may give: read without the authorization_details claim,
+// else write, which the rows then narrow.
+func TokenCap(details []token.Detail) Level {
+	if details == nil {
+		return Read
+	}
+	return Write
+}
+
+// Effective narrows granted by the token's authorization_details on db; nil details is a token
+// without the claim. The consent rows for db win over "*" ones and cap the level;
 // table rows for db then limit it to their tables, each verb within that level.
-func Effective(granted, scopeCap Level, details []token.Detail, db string) (Access, error) {
-	level := min(granted, scopeCap)
+func Effective(granted Level, details []token.Detail, db string) (Access, error) {
+	level := min(granted, TokenCap(details))
 	if details == nil || level == None {
 		return Access{Level: level}, nil
 	}
@@ -98,14 +107,14 @@ func Effective(granted, scopeCap Level, details []token.Detail, db string) (Acce
 	return out, nil
 }
 
-// RoleCap is the cap of named-role grants: scopeCap without the claim; else the lowest consent row
+// RoleCap is the cap of named-role grants: read without the claim; else the lowest consent row
 // when a "*" row exists, and none without one or once any row names tables, since a named role may
 // reach any database, a narrowed one included.
-func RoleCap(scopeCap Level, details []token.Detail) Level {
+func RoleCap(details []token.Detail) Level {
 	if details == nil {
-		return scopeCap
+		return Read
 	}
-	lv, star := scopeCap, false
+	lv, star := Write, false
 	for _, d := range details {
 		if len(d.Tables) > 0 {
 			return None

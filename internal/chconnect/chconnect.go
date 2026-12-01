@@ -3,9 +3,11 @@
 package chconnect
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -73,8 +75,19 @@ func BuildEnvs(f *connect.File, o Options) ([]*Env, error) {
 		if t := ec.Token; t.File != "" {
 			e.Tokens = &connect.FileSource{Path: t.File, Field: t.Field, StatusFile: t.StatusFile}
 		} else {
+			if t.AuthorizationDetails == nil && o.Log != nil {
+				o.Log.Warn("environment has no token.authorizationDetails, so its tokens reach read only; run chauth login "+name+" for the value to add", "env", name)
+			}
+			details := ""
+			if t.AuthorizationDetails != nil {
+				var buf bytes.Buffer
+				if err := json.Compact(&buf, t.AuthorizationDetails); err != nil {
+					return nil, fmt.Errorf("environment %s: token.authorizationDetails: %w", name, err)
+				}
+				details = buf.String()
+			}
 			e.Tokens = connect.New(connect.Options{
-				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: t.Scope,
+				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: t.Scope, AuthorizationDetails: details,
 				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t),
 			}, o.Log)
 		}

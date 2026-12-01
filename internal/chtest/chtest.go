@@ -187,7 +187,12 @@ func (e *Env) TempUsers() (string, error) {
 	return e.Root("SELECT count() FROM system.users WHERE startsWith(name, 'chauth_tmp_')")
 }
 
-// Claims are a token's contents; the zero value is a read-scoped token for User from Client.
+// Consent is an authorization_details claim with one consent row on every database for action.
+func Consent(action string) any {
+	return []any{map[string]any{"type": "clickhouse", "locations": []string{Audience}, "identifier": "*", "actions": []string{action}}}
+}
+
+// Claims are a token's contents; the zero value is a read-scoped token without authorization_details.
 type Claims struct {
 	User, Client, Audience, Scope string
 	Groups                        []string

@@ -262,16 +262,17 @@ func TestRoleMatrix(t *testing.T) {
 		{"qualified target", chtest.Claims{}, coreRead, "main/core", "SELECT count() FROM items", 0, 200, true},
 		{"read binding does not reach another database", chtest.Claims{}, coreRead, "core", "SELECT count() FROM otel.spans", 0, 500, false},
 		{"login to an ungranted database", chtest.Claims{}, coreRead, "otel", "", 497, 403, false},
-		{"read level cannot insert", chtest.Claims{Scope: "clickhouse:write"}, coreRead, "core", "INSERT INTO core.items VALUES (2)", 0, 500, false},
-		{"write level inserts", chtest.Claims{Scope: "clickhouse:write"}, coreWrite, "core", "INSERT INTO core.items VALUES (3)", 0, 200, true},
-		{"read scope caps write binding", chtest.Claims{}, coreWrite, "core", "INSERT INTO core.items VALUES (4)", 0, 500, false},
+		{"read level cannot insert", chtest.Claims{Details: chtest.Consent("write")}, coreRead, "core", "INSERT INTO core.items VALUES (2)", 0, 500, false},
+		{"details write with write binding writes", chtest.Claims{Details: chtest.Consent("write")}, coreWrite, "core", "INSERT INTO core.items VALUES (3)", 0, 200, true},
+		{"no details caps at read", chtest.Claims{}, coreWrite, "core", "INSERT INTO core.items VALUES (4)", 0, 500, false},
+		{"write scope without details stays read", chtest.Claims{Scope: "clickhouse:write"}, coreWrite, "core", "INSERT INTO core.items VALUES (5)", 0, 500, false},
 		{"named role on default database", chtest.Claims{}, queryLog, "", "SELECT count() FROM system.query_log", 0, 200, true},
 		{"named role on explicit default", chtest.Claims{}, queryLog, "default", "SELECT count() FROM system.query_log", 0, 200, true},
 		{"qualified explicit default", chtest.Claims{}, queryLog, "main/default", "SELECT currentDatabase() = 'default'", 0, 200, true},
 		{"named role gives no database", chtest.Claims{}, queryLog, "core", "", 497, 403, false},
 		{"database star reads every database", chtest.Claims{User: "bo@example.com", Groups: []string{"analysts"}}, allRead, "otel", "SELECT count() FROM otel.spans", 0, 200, true},
 		{"no binding", chtest.Claims{User: "bo@example.com"}, coreRead, "core", "", 497, 403, false},
-		{"no clickhouse scope", chtest.Claims{Scope: "openid"}, coreRead, "core", "", 497, 403, false},
+		{"scope does not decide", chtest.Claims{Scope: "openid"}, coreRead, "core", "SELECT count() FROM core.items", 0, 200, true},
 		{"client outside the allowlist", chtest.Claims{Client: "other-app"}, coreRead, "core", "", 497, 401, false},
 		{"chauth-cli client", chtest.Claims{Client: chtest.CLIClient}, coreRead, "core", "SELECT 1", 0, 200, true},
 		{"expired token", chtest.Claims{Expired: true}, coreRead, "core", "", 497, 401, false},
@@ -336,7 +337,7 @@ func TestAudit(t *testing.T) {
 		t.Fatalf("%d connect lines, want 3: %v", len(lines), lines)
 	}
 	for i, want := range []map[string]any{
-		{"protocol": "native", "decision": "allow", "db": "core", "instance": "main", "level": "read", "scope_cap": "read"},
+		{"protocol": "native", "decision": "allow", "db": "core", "instance": "main", "level": "read"},
 		{"protocol": "http", "decision": "allow", "db": "core", "status": float64(200)},
 		{"protocol": "http", "decision": "deny", "db": "otel", "status": float64(403), "temp_user": ""},
 	} {
@@ -412,7 +413,7 @@ func TestHostileEmail(t *testing.T) {
 
 func TestLogComment(t *testing.T) {
 	h := start(t, coreWrite, nil)
-	tok := shared.Issuer.Token(chtest.Claims{Scope: "clickhouse:write"})
+	tok := shared.Issuer.Token(chtest.Claims{Details: chtest.Consent("write")})
 	ctx := context.Background()
 	c, err := h.nativeOpen(ctx, "core", tok, nil)
 	if err != nil {
@@ -735,21 +736,23 @@ func TestDiscoveryAndAccess(t *testing.T) {
 		t.Fatal(status)
 	}
 	if d.Native != "localhost:9440" || d.HTTP != "https://localhost:8443" || d.Issuer != shared.Issuer.URL() || d.Audience != chtest.Audience ||
-		d.Scopes.Write != "clickhouse:write" || len(d.Instances) != 1 || d.Instances[0].Roles[0] != "chauth_querylog_read" || d.AccessHelp == "" {
+		d.Scopes.Write != "clickhouse:write" || d.DetailsType != "clickhouse" || len(d.Instances) != 1 || d.Instances[0].Roles[0] != "chauth_querylog_read" || d.AccessHelp == "" {
 		t.Errorf("discovery %+v", d)
 	}
 	tests := []struct {
-		scope string
-		want  string
+		name    string
+		details any
+		want    string
 	}{
-		{"clickhouse:write", `[{"instance":"main","level":"write","databases":[{"database":"core","level":"write"}],"roles":["chauth_querylog_read"]}]`},
-		{"clickhouse:read", `[{"instance":"main","level":"read","databases":[{"database":"core","level":"read"}],"roles":["chauth_querylog_read"]}]`},
-		{"openid", `[]`},
+		{"write details", chtest.Consent("write"), `[{"instance":"main","level":"write","databases":[{"database":"core","level":"write"}],"roles":["chauth_querylog_read"]}]`},
+		{"read details", chtest.Consent("read"), `[{"instance":"main","level":"read","databases":[{"database":"core","level":"read"}],"roles":["chauth_querylog_read"]}]`},
+		{"no details", nil, `[{"instance":"main","level":"read","databases":[{"database":"core","level":"read"}],"roles":["chauth_querylog_read"]}]`},
+		{"no row", []any{}, `[]`},
 	}
 	for _, tt := range tests {
 		var raw json.RawMessage
-		if status := getJSON(t, h.url+"/v1/access", shared.Issuer.Token(chtest.Claims{Scope: tt.scope}), &raw); status != 200 || string(raw) != tt.want {
-			t.Errorf("%s: %d %s, want %s", tt.scope, status, raw, tt.want)
+		if status := getJSON(t, h.url+"/v1/access", shared.Issuer.Token(chtest.Claims{Details: tt.details}), &raw); status != 200 || string(raw) != tt.want {
+			t.Errorf("%s: %d %s, want %s", tt.name, status, raw, tt.want)
 		}
 	}
 	if status := getJSON(t, h.url+"/v1/access", shared.Issuer.Token(chtest.Claims{Client: "other-app"}), nil); status != 401 {
@@ -923,7 +926,7 @@ func TestRulesChange(t *testing.T) {
 // chauth_system_read and no write role there, and /v1/access reports system at read.
 func TestReadOnlyDatabase(t *testing.T) {
 	h := start(t, chRole("everything", `{instance: main, database: "*", level: write}`)+binding("everything", "everything", user(chtest.User)), nil)
-	tok := shared.Issuer.Token(chtest.Claims{Scope: "clickhouse:write"})
+	tok := shared.Issuer.Token(chtest.Claims{Details: chtest.Consent("write")})
 	var raw json.RawMessage
 	want := `[{"instance":"main","level":"write","databases":[{"database":"core","level":"write"},{"database":"otel","level":"write"},{"database":"system","level":"read"}],"roles":[]}]`
 	if status := getJSON(t, h.url+chapi.AccessPath, tok, &raw); status != 200 || string(raw) != want {
@@ -1074,14 +1077,14 @@ func TestMixedCaseDatabase(t *testing.T) {
 func TestHTTPClientGone(t *testing.T) {
 	h := start(t, coreWrite, nil)
 	tests := []struct {
-		name, scope, encoding, params string
+		name, action, encoding, params string
 	}{
-		{"read level, gzip", "clickhouse:read", "gzip", ""},
-		{"write level, gzip", "clickhouse:write", "gzip", ""},
-		{"write level, uncompressed", "clickhouse:write", "identity", ""},
-		{"query_id twice", "clickhouse:write", "gzip", "&query_id=first-" + rand.Text() + "&query_id=second-" + rand.Text()},
-		{"empty query_id first", "clickhouse:write", "gzip", "&query_id=&query_id=next-" + rand.Text()},
-		{"replace_running_query from the client", "clickhouse:write", "gzip", "&replace_running_query=0&query_id=own-" + rand.Text()},
+		{"read level, gzip", "read", "gzip", ""},
+		{"write level, gzip", "write", "gzip", ""},
+		{"write level, uncompressed", "write", "identity", ""},
+		{"query_id twice", "write", "gzip", "&query_id=first-" + rand.Text() + "&query_id=second-" + rand.Text()},
+		{"empty query_id first", "write", "gzip", "&query_id=&query_id=next-" + rand.Text()},
+		{"replace_running_query from the client", "write", "gzip", "&replace_running_query=0&query_id=own-" + rand.Text()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1089,7 +1092,7 @@ func TestHTTPClientGone(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.url+"/?database=core&max_block_size=1"+tt.params,
 				strings.NewReader("SELECT sleepEachRow(1), '"+marker+"' FROM numbers(60)"))
-			req.Header.Set("Authorization", "Bearer "+shared.Issuer.Token(chtest.Claims{Scope: tt.scope}))
+			req.Header.Set("Authorization", "Bearer "+shared.Issuer.Token(chtest.Claims{Details: chtest.Consent(tt.action)}))
 			req.Header.Set("Accept-Encoding", tt.encoding)
 			go func() {
 				if resp, err := httpClient().Do(req); err == nil {

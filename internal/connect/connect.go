@@ -23,6 +23,8 @@ type Options struct {
 	// Resource is sent as the RFC 8707 resource parameter and becomes the token's audience.
 	Resource string
 	Scope    string
+	// AuthorizationDetails is the RFC 9396 authorization_details parameter, JSON; empty sends none.
+	AuthorizationDetails string
 	// CallbackPort is the loopback port of the login redirect; 0 picks a free one (RFC 8252).
 	CallbackPort int
 	// OpenBrowser opens the login URL; the URL is also logged in case it fails.

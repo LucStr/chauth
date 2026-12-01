@@ -63,7 +63,7 @@ func TestAuthorizationDetails(t *testing.T) {
 		return m
 	}
 	tok := func(details ...map[string]any) string {
-		c := chtest.Claims{Scope: "clickhouse:write"}
+		c := chtest.Claims{}
 		if details != nil {
 			c.Details = details
 		}
@@ -87,7 +87,7 @@ func TestAuthorizationDetails(t *testing.T) {
 		map[string]any{"name": "secret", "verbs": []string{"select", "insert"}},
 		map[string]any{"name": "other", "verbs": []string{"select"}},
 	}))
-	null := shared.Issuer.Token(chtest.Claims{Scope: "clickhouse:write", Details: json.RawMessage("null")})
+	null := shared.Issuer.Token(chtest.Claims{Details: json.RawMessage("null")})
 	denied := int32(chwire.CodeAccessDenied)
 	tests := []struct {
 		name, tok, db, stmt string
@@ -122,7 +122,8 @@ func TestAuthorizationDetails(t *testing.T) {
 		{"run: row policy refuses the database", secretRun("pol"), "pol", "SELECT count() FROM pol.secret", denied},
 		{"no claim: row policy applies", none, "pol", "SELECT count() FROM pol.secret HAVING count() = 1", 0},
 		{"required client without the claim", agentWithout, "otel", "SELECT 1", denied},
-		{"no claim: today's access", none, "otel", "INSERT INTO otel.spans VALUES (42)", 0},
+		{"no claim: reads", none, "otel", "SELECT count() FROM otel.spans", 0},
+		{"no claim caps at read, write scope or not", none, "otel", "INSERT INTO otel.spans VALUES (42)", denied},
 		{"null claim refused", null, "otel", "SELECT 1", denied},
 	}
 	ctx := context.Background()
@@ -149,7 +150,7 @@ func TestAuthorizationDetails(t *testing.T) {
 	}
 
 	t.Run("run token ends the connection at its expiry", func(t *testing.T) {
-		short := shared.Issuer.Token(chtest.Claims{Scope: "clickhouse:write", TTL: 2 * time.Second,
+		short := shared.Issuer.Token(chtest.Claims{TTL: 2 * time.Second,
 			Details: []any{row("core", "tables", []any{map[string]any{"name": "items", "verbs": []string{"select"}}})}})
 		c, err := h.nativeOpen(ctx, "core", short, nil)
 		if err != nil {

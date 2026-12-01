@@ -28,7 +28,8 @@ chauth connect   # then: clickhouse-client -d prod/core, curl localhost:8123 --d
 | `oidc.usernameClaim` / `groupsClaim` / `clientIdClaim` | `email` / `groups` / `client_id` | claim names; the client id falls back to `azp` |
 | `oidc.usernameCaseInsensitive` | `true` | compare `User` subjects ignoring case; privileged bindings are safer on groups than on individual names |
 | `oidc.groupsPrefix` | none | prepended to every group before bindings are matched |
-| `oidc.scopes.read` / `.write` | `clickhouse:read` / `clickhouse:write` | scope cap; a token with neither is refused |
+| `oidc.scopes.read` / `.write` | `clickhouse:read` / `clickhouse:write` | what a connector asks the issuer for, published in discovery; a token's scope never decides access ([ADR 0008](adr/0008-details-decide-not-scope.md)) |
+| `oidc.detailsType` | `clickhouse` | the [`authorization_details`](#authorization-details) row type chauth reads and discovery publishes; rows of other types are skipped |
 | `rbac.dir` | required | `ChRole` / `ChRoleBinding` YAML, reread every `rbac.reloadInterval` (`10s`, must be positive) |
 | `limits.maxConnectionAge` | `12h` | a native connection is cut after this |
 | `limits.leaseDuration` | half of `maxConnectionAge` | how long one temp user is handed out |
@@ -75,7 +76,8 @@ A named role is granted verbatim. A role holding `REMOTE`, `CLUSTER`, `URL` or `
 the per-database model (other servers, files, URLs), so bind such roles to administrators only.
 
 The temp user gets, for every database the holder reaches on the instance, the template role at
-`min(binding level, scope cap)`, plus each named role whose level the scope cap reaches. The target
+the binding level narrowed by the token's [authorization details](#authorization-details) (at most read
+for a token without them), plus each named role whose level that cap reaches. The target
 database only sets the session default, because a ClickHouse query can name any database.
 
 **Read-only databases.** On a database in `instances[].readOnlyDatabases` (for example `system`),
@@ -141,13 +143,13 @@ serve's HTTPS port answers four requests of its own; every other path is proxied
 ```json
 {"native": "chauth.example.com:9440", "http": "https://chauth.example.com:8443",
  "issuer": "https://auth.example.com/", "audience": "https://clickhouse.example.com",
- "scopes": {"read": "clickhouse:read", "write": "clickhouse:write"},
+ "scopes": {"read": "clickhouse:read", "write": "clickhouse:write"}, "details_type": "clickhouse",
  "instances": [{"name": "main", "databases": ["core", "otel", "system"], "roles": ["chauth_querylog_read"]}],
  "access_help": "Ask for access at https://access.example.com."}
 ```
 
-`GET /v1/access` with `Authorization: Bearer <token>`: what this token reaches after the scope cap
-and the read-only cap, one entry per instance with anything reachable (`[]` when nothing is; 401 with
+`GET /v1/access` with `Authorization: Bearer <token>`: what this token reaches after its authorization
+details and the read-only cap, one entry per instance with anything reachable (`[]` when nothing is; 401 with
 `{"error": ...}` for a refused token).
 
 ```json
@@ -164,7 +166,8 @@ entries as a database table followed by the named roles. The types are `internal
 ## Authorization details
 
 A token may carry the `authorization_details` claim (RFC 9396) to narrow what its bindings give. A
-token without it gets exactly what the bindings and the scope cap give. Each row:
+token without it gets what the bindings give, capped at read; the token's OAuth scope never decides
+access. Each row:
 
 ```json
 [{"type": "clickhouse", "locations": ["https://clickhouse.example.com"], "identifier": "*", "actions": ["read"]},
@@ -190,10 +193,10 @@ twice, a row with an unknown field, both or neither of
 A token with run rows lasts no longer than its `exp`: its native connection is cut and its HTTP
 request cancelled then, and its temp user is not handed out after it, instead of `maxConnectionAge`.
 
-chauth caps by bindings ∩ scope cap ∩ the rows in the token, and every row only narrows. A
+chauth caps by bindings ∩ the rows in the token, and every row only narrows. A
 database's consent level is its own `actions` rows, else the `*` rows. Run rows keep each verb the
 level allows (`select` needs read, the rest write) when the token also carries a consent row for
-that database, else the bindings after the scope cap; a token whose verbs all exceed it is refused
+that database, else the bindings; a token whose verbs all exceed it is refused
 on that database. A narrowed run token carries only run rows: that the run stays within consent is
 the issuer's check, not chauth's. A database without a row is not reached. Named roles
 (`instances[].roles`) follow the lowest consent row when a `*` row exists, and are dropped without
@@ -243,7 +246,7 @@ because `clickhouse-client` answers it with a password prompt.
 
 | Code | Meaning | HTTP status |
 | --- | --- | --- |
-| 497 `ACCESS_DENIED` | token missing, refused or expired; no binding; no scope; a web page at the connector | 401, or 403 for a valid token or a web page |
+| 497 `ACCESS_DENIED` | token missing, refused or expired; no binding; a web page at the connector | 401, or 403 for a valid token or a web page |
 | 81 `UNKNOWN_DATABASE` | unknown environment, instance or database | 400 |
 | 210 `NETWORK_ERROR` | upstream or serve unreachable, temp user not created | 502 / 503 |
 | 202 `TOO_MANY_SIMULTANEOUS_QUERIES` | `maxConnectionsPerUser` reached | 429 |
@@ -269,8 +272,12 @@ example: [`examples/connect.yaml`](../examples/connect.yaml).
   [above](#discovery-and-access));
   `serverCA`: a PEM file to trust instead of the system roots (also top-level for every environment).
 - `environments.<env>.token`: `login: browser` with `issuer`, `clientId`, `resource`, `scope`
+  and `authorizationDetails`, the list sent as the `authorization_details` parameter of the login
   (refresh token in the OS keychain under `chauth`), or `file`, `field`, `statusFile` (re-read on
   every connection; [ADR 0004](adr/0004-tokens-from-login-or-file.md)).
+  Without `authorizationDetails` the environment's tokens reach read only; `chauth login <env>`
+  prints the value to add, one row `{"type": <details_type>, "locations": [<audience>], "identifier":
+  "*", "actions": ["read"]}`. For write, use `"actions": ["write"]` and add the write scope to `scope`.
 - `listen` (default `127.0.0.1:9000`) and `listenHTTP` (default `127.0.0.1:8123`): local ports with
   no default environment.
 - `listeners: [{listen, listenHTTP, env}]`: local ports bound to an environment; either address may

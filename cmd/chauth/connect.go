@@ -164,6 +164,12 @@ func loginCmd(args []string, logout bool) error {
 	if err := e.Tokens.(*connect.Connector).Login(ctx); err != nil {
 		return err
 	}
+	if t.AuthorizationDetails == nil {
+		if d, err := e.Discovery(ctx); err == nil {
+			fmt.Fprintf(os.Stderr, "add to environments.%s.token in connect.yaml, then log in again:\n  authorizationDetails: %s\n"+
+				"for write, use actions [write] and add %s to scope.\n", name, chconnect.BuildAuthorizationDetails(d, false), d.Scopes.Write)
+		}
+	}
 	return c.PrintAccess(ctx, os.Stdout, os.Stderr, []string{name})
 }
 

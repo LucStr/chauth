@@ -15,6 +15,9 @@ environments:
       clientId: example-cli
       resource: https://clickhouse.example.com
       scope: openid offline_access clickhouse:read
+      # without this the token reaches read only; for write: actions [write] and clickhouse:write in scope
+      authorizationDetails:
+        - {type: clickhouse, locations: ["https://clickhouse.example.com"], identifier: "*", actions: [read]}
   test:
     server: chauth-test.example.com:9440
     httpServer: https://chauth-test.example.com:8443

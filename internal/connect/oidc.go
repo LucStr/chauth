@@ -107,6 +107,9 @@ func (c *Connector) login(ctx context.Context, d *discovery) (*tokenResponse, er
 	if c.opts.Resource != "" {
 		params.Set("resource", c.opts.Resource)
 	}
+	if c.opts.AuthorizationDetails != "" {
+		params.Set("authorization_details", c.opts.AuthorizationDetails)
+	}
 	authURL := d.AuthorizationEndpoint + "?" + params.Encode()
 	c.log.Info("log in through your browser", "url", authURL)
 	if err := c.opts.OpenBrowser(authURL); err != nil {

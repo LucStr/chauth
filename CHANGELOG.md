@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Breaking: the token's scope no longer decides access ([ADR 0008](docs/adr/0008-details-decide-not-scope.md)).
+  Access is bindings ∩ `authorization_details`; a token without the claim reaches at most read, so a
+  token with `clickhouse:write` and no rows no longer writes, and a token with neither scope is no
+  longer refused. `connect` lines and spans drop `scope_cap`.
+- `oidc.detailsType` (default `clickhouse`), published in discovery as `details_type`.
+- Connector: `token.authorizationDetails` is sent as the `authorization_details` parameter of the
+  browser login; without it the connector warns, and `chauth login <env>` prints the value to add.
+
 ## v0.2.1 (2026-11-20)
 
 - Fix: v0.2.0 never became ready on ClickHouse Cloud, whose default user cannot grant `SELECT ON

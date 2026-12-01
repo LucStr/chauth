@@ -100,17 +100,6 @@ func builtinRoles(instances Instances) []*Role {
 	return out
 }
 
-// ScopeCap is the highest level a token's scopes allow: write, read, or none without either scope.
-func ScopeCap(tokenScopes []string, readScope, writeScope string) Level {
-	switch {
-	case slices.Contains(tokenScopes, writeScope):
-		return Write
-	case slices.Contains(tokenScopes, readScope):
-		return Read
-	}
-	return None
-}
-
 // Who is the holder a binding is matched against.
 type Who struct {
 	User   string
@@ -142,19 +131,19 @@ func (p *Policy) Size() (roles, bindings int) {
 	return roles, len(p.bindings)
 }
 
-// Granted is what one holder reaches on one instance after the scope cap.
+// Granted is what one holder reaches on one instance under a token cap.
 type Granted struct {
 	// Databases holds each configured database with a level above None.
 	Databases map[string]Level
-	// Roles are the named upstream roles whose grant level the scope cap reaches, sorted.
+	// Roles are the named upstream roles whose grant level the token cap reaches, sorted.
 	Roles []string
 	// Bindings are the bindings that contributed anything, in file order.
 	Bindings []string
 }
 
 // Grants returns every database level and named role who holds on instance, each capped by
-// scopeCap; a named-role grant applies only when scopeCap reaches its level.
-func (p *Policy) Grants(who Who, instance string, scopeCap Level) Granted {
+// tokenCap; a named-role grant applies only when tokenCap reaches its level.
+func (p *Policy) Grants(who Who, instance string, tokenCap Level) Granted {
 	out := Granted{Databases: map[string]Level{}}
 	for _, b := range p.bindings {
 		role := p.roles[b.RoleRef]
@@ -167,10 +156,10 @@ func (p *Policy) Grants(who Who, instance string, scopeCap Level) Granted {
 				continue
 			}
 			if g.Role != "" {
-				if scopeCap >= g.Level && !slices.Contains(out.Roles, g.Role) {
+				if tokenCap >= g.Level && !slices.Contains(out.Roles, g.Role) {
 					out.Roles = append(out.Roles, g.Role)
 				}
-				used = used || scopeCap >= g.Level
+				used = used || tokenCap >= g.Level
 				continue
 			}
 			dbs := []string{g.Database}
@@ -178,10 +167,10 @@ func (p *Policy) Grants(who Who, instance string, scopeCap Level) Granted {
 				dbs = p.instances[instance]
 			}
 			for _, db := range dbs {
-				if lv := min(g.Level, scopeCap); lv > out.Databases[db] {
+				if lv := min(g.Level, tokenCap); lv > out.Databases[db] {
 					out.Databases[db] = lv
 				}
-				used = used || min(g.Level, scopeCap) > None
+				used = used || min(g.Level, tokenCap) > None
 			}
 		}
 		if used {
