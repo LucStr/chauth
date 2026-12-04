@@ -21,7 +21,7 @@ type Policy struct {
 // allowlist of Compile, to the upstream roles grants may name.
 type Instances map[string][]string
 
-var generatedRole = regexp.MustCompile(`\.(read|write)$`)
+var generatedRole = regexp.MustCompile(`^[A-Za-z0-9_]+\.(read|write)$`)
 
 // Compile adds the built-in roles and checks names, role references, and grants against instances
 // and the roles allowlist; with nil instances it skips every instance and role check.

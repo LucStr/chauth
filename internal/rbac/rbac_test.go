@@ -134,8 +134,12 @@ spec: {rows: [{identifier: billing/*, actions: [read]}], roles: [{instance: logs
 ---
 ` + header + `kind: ChRoleBinding
 metadata: {name: y}
-spec: {roleRef: {kind: ChRole, name: logs.otel.write}, subjects: [{kind: User, name: a}]}
+spec: {roleRef: {kind: ChRole, name: otel.write}, subjects: [{kind: User, name: a}]}
 `, nil, nil, nil},
+		{"without a config, an instance-prefixed built-in name is still checked", header + `kind: ChRoleBinding
+metadata: {name: y}
+spec: {roleRef: {kind: ChRole, name: logs.otel.write}, subjects: [{kind: User, name: a}]}
+`, nil, []string{"a.yaml:4: roleRef logs.otel.write names no ChRole"}, nil},
 		{"uppercase user is valid, warned only under exact matching", header + `kind: ChRoleBinding
 metadata: {name: x}
 spec:
