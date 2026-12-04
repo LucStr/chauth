@@ -75,7 +75,7 @@ type Connector struct {
 	// refreshed is the latest refresh token; without a working Store it is the only copy.
 	refreshed   string
 	storeWarned bool
-	// loggingIn is read without mu: a browser login holds mu for minutes, TokenWithoutLogin must not wait.
+	// loggingIn is read without mu: a browser login holds mu for minutes.
 	loggingIn atomic.Bool
 }
 
@@ -104,19 +104,31 @@ var ErrLoginRequired = errors.New("browser login required")
 var ErrLoginInProgress = errors.New("browser login in progress")
 
 // Token returns a database token valid for at least accessMargin, refreshing or logging in as needed.
-func (c *Connector) Token(ctx context.Context) (string, error) { return c.token(ctx, true) }
+func (c *Connector) Token(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.token(ctx, true)
+}
 
-// TokenWithoutLogin is Token without the browser login: it uses the cached or refreshed token only.
+// TokenWithoutLogin is Token without the browser login: it uses the cached or refreshed token only,
+// and polls for mu so a Token that turns into a browser login while it waits sends it away at once.
 func (c *Connector) TokenWithoutLogin(ctx context.Context) (string, error) {
-	if c.loggingIn.Load() {
-		return "", ErrLoginInProgress
+	for !c.mu.TryLock() {
+		if c.loggingIn.Load() {
+			return "", ErrLoginInProgress
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
+	defer c.mu.Unlock()
 	return c.token(ctx, false)
 }
 
+// token needs c.mu held.
 func (c *Connector) token(ctx context.Context, interactive bool) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.access != "" && time.Until(c.accessExp) > accessMargin {
 		return c.access, nil
 	}

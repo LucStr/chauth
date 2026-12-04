@@ -216,15 +216,26 @@ func TestTokenWithoutLogin(t *testing.T) {
 			t.Errorf("%s: token %q, err %v, browser opened %d times", tt.name, tok, err, opened)
 		}
 	}
-	opened := make(chan struct{})
+	// A refresh that fails and turns into a browser login while an HTTP request waits for the lock.
+	refreshing := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			close(refreshing)
+			time.Sleep(200 * time.Millisecond)
+		}
+		issuer.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer slow.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	c := New(Options{Issuer: issuer.URL, ClientID: "cli", CallbackPort: 0, Store: memStore{}, StoreKey: "k",
-		OpenBrowser: func(string) error { close(opened); return nil }}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	c := New(Options{Issuer: slow.URL, ClientID: "cli", CallbackPort: 0, Store: memStore{"k": "revoked"}, StoreKey: "k",
+		OpenBrowser: func(string) error { return nil }}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	done := make(chan struct{})
 	go func() { _, _ = c.Token(ctx); close(done) }()
-	<-opened
-	if _, err := c.TokenWithoutLogin(context.Background()); !errors.Is(err, ErrLoginInProgress) {
-		t.Errorf("during a browser login: err %v, want ErrLoginInProgress", err)
+	<-refreshing
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer waitCancel()
+	if _, err := c.TokenWithoutLogin(waitCtx); !errors.Is(err, ErrLoginInProgress) {
+		t.Errorf("waiting while a refresh turns into a browser login: err %v, want ErrLoginInProgress", err)
 	}
 	cancel()
 	<-done
