@@ -49,13 +49,13 @@ spec:
 ` + header + `kind: ChRoleBinding
 metadata: {name: alice-otel}
 spec:
-  roleRef: {kind: ChRole, name: main.otel.read}
+  roleRef: {kind: ChRole, name: otel.read}
   subjects: [{kind: User, name: alice@example.com}]
 `, instances, nil, nil},
 		{"unknown field", header + `kind: ChRoleBinding
 metadata: {name: x}
 spec:
-  roleRef: {kind: ChRole, name: main.core.read}
+  roleRef: {kind: ChRole, name: core.read}
   subject: [{kind: User, name: a}]
 `, instances, []string{"a.yaml:6: unknown field spec.subject", "a.yaml:5: spec.subjects is required"}, nil},
 		{"wrong apiVersion and kind", `apiVersion: rbac.authorization.k8s.io/v1
@@ -65,22 +65,22 @@ spec: {}
 `, instances, []string{"a.yaml:1: apiVersion must be chauth.dev/v1alpha1", "a.yaml:2: kind must be ChRole or ChRoleBinding"}, nil},
 		{"duplicate binding", header + `kind: ChRoleBinding
 metadata: {name: x}
-spec: {roleRef: {kind: ChRole, name: main.core.read}, subjects: [{kind: User, name: a}]}
+spec: {roleRef: {kind: ChRole, name: core.read}, subjects: [{kind: User, name: a}]}
 ---
 ` + header + `kind: ChRoleBinding
 metadata: {name: x}
-spec: {roleRef: {kind: ChRole, name: main.otel.read}, subjects: [{kind: User, name: b}]}
+spec: {roleRef: {kind: ChRole, name: otel.read}, subjects: [{kind: User, name: b}]}
 `, instances, []string{"a.yaml:6: duplicate ChRoleBinding x, first defined at a.yaml:1"}, nil},
 		{"role with a built-in name", header + `kind: ChRole
-metadata: {name: main.core.read}
+metadata: {name: core.read}
 spec: {rows: [{identifier: core/*, actions: [write]}]}
-`, instances, []string{"a.yaml:1: ChRole main.core.read has the name of a built-in role"}, nil},
+`, instances, []string{"a.yaml:1: ChRole core.read has the name of a built-in role"}, nil},
 		{"roleRef to a missing role", header + `kind: ChRoleBinding
 metadata: {name: x}
 spec:
-  roleRef: {kind: ChRole, name: main.billing.read}
+  roleRef: {kind: ChRole, name: billing.read}
   subjects: [{kind: User, name: a}]
-`, instances, []string{"a.yaml:5: roleRef main.billing.read names no ChRole"}, nil},
+`, instances, []string{"a.yaml:5: roleRef billing.read names no ChRole"}, nil},
 		{"no broad built-ins", header + `kind: ChRoleBinding
 metadata: {name: x}
 spec: {roleRef: {kind: ChRole, name: admin}, subjects: [{kind: User, name: a}]}
@@ -139,7 +139,7 @@ spec: {roleRef: {kind: ChRole, name: logs.otel.write}, subjects: [{kind: User, n
 		{"uppercase user is valid, warned only under exact matching", header + `kind: ChRoleBinding
 metadata: {name: x}
 spec:
-  roleRef: {kind: ChRole, name: main.core.read}
+  roleRef: {kind: ChRole, name: core.read}
   subjects: [{kind: User, name: Alice@example.com}, {kind: Group, name: Admins}]
 `, instances, nil, []string{"a.yaml:6: warning: User Alice@example.com has uppercase letters"}},
 	}
@@ -194,7 +194,7 @@ func TestReloadWaitsForFilesToSettle(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bindings.yaml")
 	write := func(user string) {
-		b := header + "kind: ChRoleBinding\nmetadata: {name: alice}\nspec:\n  roleRef: {kind: ChRole, name: main.core.read}\n" +
+		b := header + "kind: ChRoleBinding\nmetadata: {name: alice}\nspec:\n  roleRef: {kind: ChRole, name: core.read}\n" +
 			"  subjects: [{kind: User, name: " + user + "}]\n"
 		if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
 			t.Fatal(err)
@@ -266,7 +266,7 @@ func TestLastValidWins(t *testing.T) {
 		t.Fatal("an invalid first set must leave serve without rules")
 	}
 
-	write(bindTo("main.core.read"))
+	write(bindTo("core.read"))
 	waitFor("the valid set to load", func() bool { return store.Status().Loaded && store.Status().Rejected == nil })
 	if level(store) != Read {
 		t.Fatalf("level = %v, want read", level(store))
@@ -277,16 +277,16 @@ func TestLastValidWins(t *testing.T) {
 	if level(store) != Read {
 		t.Fatalf("after emptying the file: level %v, want the previous set (read) still live", level(store))
 	}
-	write(bindTo("main.core.read"))
+	write(bindTo("core.read"))
 	waitFor("the restored set to clear the rejection", func() bool { return store.Status().Rejected == nil })
 
-	write(bindTo("main.core.write") + "  extra: field\n")
+	write(bindTo("core.write") + "  extra: field\n")
 	waitFor("the bad change to be rejected", func() bool { return store.Status().Rejected != nil })
 	if !store.Status().Loaded || level(store) != Read {
 		t.Fatalf("after a rejected change: loaded %v, level %v; want the previous set (read) still live", store.Status().Loaded, level(store))
 	}
 
-	write(bindTo("main.core.write"))
+	write(bindTo("core.write"))
 	waitFor("the fixed set to load", func() bool { return store.Status().Rejected == nil })
 	if level(store) != Write {
 		t.Fatalf("level = %v, want write", level(store))
@@ -315,7 +315,7 @@ spec: {roleRef: {kind: ChRole, name: analytics}, subjects: [{kind: Group, name: 
 ---
 ` + header + `kind: ChRoleBinding
 metadata: {name: alice}
-spec: {roleRef: {kind: ChRole, name: other.core.write}, subjects: [{kind: User, name: alice@example.com}]}
+spec: {roleRef: {kind: ChRole, name: core.write}, subjects: [{kind: User, name: alice@example.com}]}
 ---
 ` + header + `kind: ChRoleBinding
 metadata: {name: bob}
@@ -356,7 +356,7 @@ spec: {roleRef: {kind: ChRole, name: otel-spans}, subjects: [{kind: User, name: 
 // TestRulesDirGone: a missing, unreadable or emptied directory is a rejected load, at startup and
 // at reload; the last valid set stays live.
 func TestRulesDirGone(t *testing.T) {
-	valid := header + "kind: ChRoleBinding\nmetadata: {name: alice}\nspec:\n  roleRef: {kind: ChRole, name: main.core.read}\n" +
+	valid := header + "kind: ChRoleBinding\nmetadata: {name: alice}\nspec:\n  roleRef: {kind: ChRole, name: core.read}\n" +
 		"  subjects: [{kind: User, name: alice@example.com}]\n"
 	tests := []struct {
 		name     string

@@ -149,16 +149,22 @@ func TestUpstreamRoles(t *testing.T) {
 func TestCheckReadOnly(t *testing.T) {
 	c := valid()
 	c.Instances[0].ReadOnlyDatabases = []string{"system"}
+	writable := c.Instances[0]
+	writable.Name, writable.ReadOnlyDatabases = "replica", nil
+	both := valid()
+	both.Instances = append([]Instance{c.Instances[0]}, writable)
 	tests := []struct {
 		name  string
 		grant string
 		err   string
+		cfg   *Config
 	}{
-		{"explicit write on a read-only database", "{identifier: system/*, actions: [write]}", "a.yaml:1: row system/*: database main/system is read-only (instances[].readOnlyDatabases); give it actions [read]"},
-		{"modify on a read-only table", "{identifier: system/query_log, actions: [modify]}", "a.yaml:1: row system/query_log: database main/system is read-only (instances[].readOnlyDatabases); give it actions [read]"},
-		{"read on a read-only database", "{identifier: system/*, actions: [read]}", ""},
-		{"write on every database is capped, not refused", `{identifier: "*", actions: [write]}`, ""},
-		{"write on a writable database", "{identifier: core/*, actions: [write]}", ""},
+		{"write where another instance serves it writable", "{identifier: system/*, actions: [write]}", "", &both},
+		{"explicit write on a read-only database", "{identifier: system/*, actions: [write]}", "a.yaml:1: row system/*: database system is read-only on every instance serving it (instances[].readOnlyDatabases); give it actions [read]", nil},
+		{"modify on a read-only table", "{identifier: system/query_log, actions: [modify]}", "a.yaml:1: row system/query_log: database system is read-only on every instance serving it (instances[].readOnlyDatabases); give it actions [read]", nil},
+		{"read on a read-only database", "{identifier: system/*, actions: [read]}", "", nil},
+		{"write on every database is capped, not refused", `{identifier: "*", actions: [write]}`, "", nil},
+		{"write on a writable database", "{identifier: core/*, actions: [write]}", "", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,7 +173,11 @@ func TestCheckReadOnly(t *testing.T) {
 			if len(errs) > 0 {
 				t.Fatal(errs)
 			}
-			errs = c.CheckReadOnly(res)
+			cfg := &c
+			if tt.cfg != nil {
+				cfg = tt.cfg
+			}
+			errs = cfg.CheckReadOnly(res)
 			if tt.err == "" && len(errs) > 0 || tt.err != "" && (len(errs) != 1 || errs[0].Error() != tt.err) {
 				t.Fatalf("errors = %v, want %q", errs, tt.err)
 			}

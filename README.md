@@ -208,7 +208,7 @@ A rules directory that is missing, unreadable or holds no `*.yaml` rule file is 
 invalid set: serve is not ready at startup and keeps the last valid set at reload. To deny everyone,
 keep `ChRole`s without bindings.
 
-Every configured database also has built-in roles `<instance>.<db>.read` and `<instance>.<db>.write`.
+Every configured database also has built-in roles `<db>.read` and `<db>.write`.
 `spec.rows` are RFC 9396 `authorization_details` rows (`*`, `<db>/*` or `<db>/<table>`; actions
 `read`, `append`, `modify`, `remove`), the same shape the token carries: access is the bindings ∩
 the token's rows, table by table, and read only for a token without them. The OAuth scope a token

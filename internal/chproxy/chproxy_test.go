@@ -243,8 +243,8 @@ func user(name string) string  { return "{kind: User, name: '" + name + "'}" }
 func group(name string) string { return "{kind: Group, name: " + name + "}" }
 
 var (
-	coreRead  = binding("core", "main.core.read", user(chtest.User))
-	coreWrite = binding("core", "main.core.write", user(chtest.User))
+	coreRead  = binding("core", "core.read", user(chtest.User))
+	coreWrite = binding("core", "core.write", user(chtest.User))
 	queryLog  = namedRole("ql", "chauth_querylog_read", "read") + binding("ql", "ql", user(chtest.User))
 	allRead   = chRole("all", `{identifier: "*", actions: [read]}`) + binding("all", "all", group("analysts"))
 )
@@ -367,7 +367,7 @@ func TestAudit(t *testing.T) {
 }
 
 func TestHostileEmail(t *testing.T) {
-	h := start(t, binding("any", "main.core.read", group("staff")), nil)
+	h := start(t, binding("any", "core.read", group("staff")), nil)
 	ctx := context.Background()
 	tests := []struct {
 		email string
@@ -1041,7 +1041,7 @@ func TestMixedCaseDatabase(t *testing.T) {
 		mustRoot(t, "DROP ROLE IF EXISTS chauth_Mixed_read")
 		mustRoot(t, "DROP DATABASE IF EXISTS Mixed")
 	})
-	h := start(t, binding("mixed", "main.Mixed.read", user(chtest.User)), func(c *chconfig.Config) {
+	h := start(t, binding("mixed", "Mixed.read", user(chtest.User)), func(c *chconfig.Config) {
 		c.Instances[0].Databases = append(c.Instances[0].Databases, "Mixed")
 		c.Instances[0].ReadOnlyDatabases = append(c.Instances[0].ReadOnlyDatabases, "Mixed")
 	})

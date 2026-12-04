@@ -88,28 +88,30 @@ func servesDatabase(instances Instances, db string) bool {
 	return false
 }
 
-// builtinRoles are "<instance>.<db>.read" and "<instance>.<db>.write" for every configured database;
-// their rows, like every row, apply on each instance serving that database.
+// builtinRoles are "<db>.read" and "<db>.write" for every configured database; their rows, like
+// every row, apply on each instance serving that database, so the name carries no instance.
 func builtinRoles(instances Instances) []*Role {
-	var out []*Role
-	names := make([]string, 0, len(instances))
-	for name := range instances {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, inst := range names {
-		for _, db := range instances[inst] {
-			for _, lv := range []Level{Read, Write} {
-				actions := rar.Read
-				if lv == Write {
-					actions = rar.Write
-				}
-				out = append(out, &Role{
-					Name:    fmt.Sprintf("%s.%s.%s", inst, db, lv),
-					Rows:    []rar.Row{{Identifier: db + "/*", Actions: actions}},
-					Builtin: true,
-				})
+	var dbs []string
+	for _, served := range instances {
+		for _, db := range served {
+			if !slices.Contains(dbs, db) {
+				dbs = append(dbs, db)
 			}
+		}
+	}
+	sort.Strings(dbs)
+	var out []*Role
+	for _, db := range dbs {
+		for _, lv := range []Level{Read, Write} {
+			actions := rar.Read
+			if lv == Write {
+				actions = rar.Write
+			}
+			out = append(out, &Role{
+				Name:    fmt.Sprintf("%s.%s", db, lv),
+				Rows:    []rar.Row{{Identifier: db + "/*", Actions: actions}},
+				Builtin: true,
+			})
 		}
 	}
 	return out

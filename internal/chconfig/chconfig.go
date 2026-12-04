@@ -365,17 +365,27 @@ func (in Instance) RoleFor(db string, level rbac.Level) string {
 	return strings.NewReplacer("{database}", db, "{level}", in.Cap(db, level).String()).Replace(in.RoleTemplate)
 }
 
-// CheckReadOnly returns an error for every row that names a read-only database or one of its
-// tables with more than read; "*" rows are allowed and capped to read there.
+// CheckReadOnly returns an error for every row that gives more than read on a database, or one of
+// its tables, that every instance serving it marks read-only; serve caps the rest per instance.
 func (c *Config) CheckReadOnly(res *rbac.Resources) rbac.Errors {
 	var errs rbac.Errors
 	for _, r := range res.Roles {
 		for _, row := range r.Rows {
 			db, _, _ := strings.Cut(row.Identifier, "/")
+			if row.Identifier == "*" || row.Actions&^rar.Read == 0 {
+				continue
+			}
+			serving, readOnly := 0, 0
 			for _, in := range c.Instances {
-				if row.Identifier != "*" && row.Actions&^rar.Read != 0 && slices.Contains(in.ReadOnlyDatabases, db) {
-					errs = append(errs, rbac.Error{Pos: r.Pos, Msg: fmt.Sprintf("row %s: database %s/%s is read-only (instances[].readOnlyDatabases); give it actions [read]", row.Identifier, in.Name, db)})
+				if slices.Contains(in.Databases, db) {
+					serving++
+					if slices.Contains(in.ReadOnlyDatabases, db) {
+						readOnly++
+					}
 				}
+			}
+			if serving > 0 && readOnly == serving {
+				errs = append(errs, rbac.Error{Pos: r.Pos, Msg: fmt.Sprintf("row %s: database %s is read-only on every instance serving it (instances[].readOnlyDatabases); give it actions [read]", row.Identifier, db)})
 			}
 		}
 	}

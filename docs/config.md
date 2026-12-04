@@ -41,7 +41,7 @@ chauth connect   # then: clickhouse-client -d prod/core, curl localhost:8123 --d
 | `limits.maxPreAuthConnectionsPerIP` | `0` (off) | the same per client address; leave it off behind a load balancer that rewrites source addresses, where many clients share one |
 | `limits.maxHTTPConnections` | `2048` | open connections on the HTTPS port; more wait in the kernel's accept queue |
 | `limits.shutdownGrace` | `10s` | on SIGTERM, how long running HTTP requests may finish ([shutdown](#shutdown)) |
-| `instances[].name` | required | used in grants and built-in role names; no `/` or `.` |
+| `instances[].name` | required | used in `spec.roles` and targets (`<instance>/<db>`); no `/` or `.` |
 | `instances[].native` / `.http` | required | upstream `host:port` (native TLS) and `https://` URL |
 | `instances[].tlsMode` | `verify-full` | or `verify-ca`; `caFile` (system roots), `tlsServerName` (the URL's host) |
 | `instances[].databases` | required | databases served; each maps through `roleTemplate` and needs both its read and its write role upstream, held by the admin `WITH ADMIN OPTION`, unless it is in `readOnlyDatabases` (read role only): the [readiness](#readiness) self-test grants them all |
@@ -60,7 +60,7 @@ naming the database whose role does not. ClickHouse compares role names case-sen
 ## Rules
 
 Kinds `ChRole` and `ChRoleBinding`, apiVersion `chauth.dev/v1alpha1`, shaped like Kubernetes RBAC.
-Built-in roles are only `<instance>.<db>.read` and `<instance>.<db>.write` for each configured
+Built-in roles are only `<db>.read` and `<db>.write` for each configured
 database (rows `<db>/*` at read or write); there is no admin or reader role. `spec.rows` is
 required and holds [authorization details](#authorization-details) rows without `type` and
 `locations`; `spec.roles` is optional and names upstream roles:
@@ -92,7 +92,10 @@ database only sets the session default, because a ClickHouse query can name any 
 **Read-only databases.** On a database in `instances[].readOnlyDatabases` (for example `system`),
 every row gives at most read, including `{identifier: "*", actions: [write]}`, so
 `chauth_system_write` never has to exist. An explicit row with more than read on `system/*` or a
-`system` table is a mistake and `chauth lint --config` rejects it; serve caps it to read.
+`system` table is a mistake when every instance serving `system` marks it read-only, and
+`chauth lint --config` rejects it; serve caps it to read on each read-only instance.
+A database row reaches the whole database only at read or write, the template roles; its
+append, modify or remove reach a table only where the token names that table.
 
 `chauth lint [--config config.yaml] <dir>` checks the rules offline. Without `--config` it checks
 each object and the references between them; with it, also instances, databases, the roles

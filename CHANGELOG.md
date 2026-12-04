@@ -8,8 +8,13 @@
   Token rows use the same identifiers and actions `read`, `append`, `modify`, `remove`, `write`;
   bare database identifiers and `tables`/`verbs` rows refuse the token. Table rows add direct
   privileges on top of the database's template role instead of replacing it.
+- Breaking: built-in roles are `<db>.read|write`, without the instance: their rows apply on every
+  instance serving the database.
 - Breaking: `oidc.scopes` and discovery's `scopes` are gone; the connector's `scope` defaults to
   `openid offline_access email groups`.
+- Upgrade: cut over with the issuer, which must send the new rows from then on; tokens from before
+  are refused. Drop `oidc.scopes` from `config.yaml` in the same change and any `clickhouse:*` scope
+  from `connect.yaml`.
 
 ## v0.3.1
 

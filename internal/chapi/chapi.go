@@ -49,7 +49,8 @@ type Access struct {
 	Roles     []string         `json:"roles"`
 }
 
-// DatabaseAccess is one database the token reaches. With Tables, only those tables and verbs.
+// DatabaseAccess is one database the token reaches: Level is the most it reaches there, and Tables
+// are verbs granted directly, beyond the database's template role if it has one.
 type DatabaseAccess struct {
 	Database string        `json:"database"`
 	Level    string        `json:"level"`

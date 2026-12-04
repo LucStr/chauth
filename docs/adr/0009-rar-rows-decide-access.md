@@ -14,4 +14,5 @@ Rejected: a schema of chauth's own next to pgauth's (the issuer checks run ⊆ c
 
 - `{core/*: [write], core/secret: []}` gives no role on `core`: a role cannot leave a table out, so the database falls to what every named table keeps. Table rows above that are granted directly.
 - Connectors ask with `resource` and rows only; `scope` defaults to `openid offline_access email groups`, and discovery publishes no scopes.
-- The issuer must send the new rows before chauth deploys; every existing token with old rows is refused.
+- Built-in roles are `<db>.read|write`: a name with an instance would claim a scope its rows do not have.
+- The issuer and chauth cut over together: each side refuses the other's old rows, so tokens from before the cutover are refused after it. `oidc.scopes` leaves `config.yaml` in the same change (serve refuses unknown fields), and `connect.yaml` files drop any `clickhouse:*` scope.

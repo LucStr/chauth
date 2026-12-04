@@ -21,7 +21,7 @@ A `ChRole.spec.roles` entry `{instance, role, level}` that gives one upstream ro
 _Avoid_: custom role, direct grant
 
 **Built-in role**:
-A `ChRole` chauth provides without YAML: `<instance>.<db>.read|write` for every configured database, the row `<db>/*` at read or write. There is no admin or reader role.
+A `ChRole` chauth provides without YAML: `<db>.read|write` for every configured database, the row `<db>/*` at read or write. There is no admin or reader role.
 _Avoid_: default role, system role
 
 **Authorization details**:

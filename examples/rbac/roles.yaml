@@ -1,4 +1,4 @@
-# Built-in roles need no YAML: <instance>.<db>.read|write for every database in the serve config.
+# Built-in roles need no YAML: <db>.read|write for every database in the serve config.
 # rows are authorization_details rows ("*", "<db>/*" or "<db>/<table>"; actions read, append, modify,
 # remove or write) and apply on every instance serving the database. roles name upstream roles from
 # an instance's roles allowlist, given only when the token grants their level on every table.

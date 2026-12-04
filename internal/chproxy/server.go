@@ -387,7 +387,7 @@ func reachOf(p *rbac.Policy, who rbac.Who, in chconfig.Instance, details []rar.R
 	r := reach{Databases: map[string]rbac.Level{}, Bindings: g.Bindings, denied: map[string]string{}}
 	bound := [][]rar.Row{g.Rows, rbac.ReadOnlyCap(in.ReadOnlyDatabases)}
 	for _, db := range in.Databases {
-		if rbac.Effective(bound, db).Empty() {
+		if rar.Resolve(bound...).Database(db).Empty() {
 			continue
 		}
 		acc := rbac.Effective(append(slices.Clone(bound), details), db)
