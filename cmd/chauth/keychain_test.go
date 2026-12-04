@@ -1,20 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/LucStr/chauth/internal/chapi"
 	"github.com/LucStr/chauth/internal/connect"
 )
 
@@ -26,8 +30,8 @@ func (lockedKeychain) Set(string, string) error {
 }
 func (lockedKeychain) Delete(string) error { return errors.New("keychain locked") }
 
-// TestLockedKeychain: with a keychain that keeps nothing, login fails instead of looking done, and
-// connect logs in once and reuses the refresh token held in memory; nothing is written under $HOME.
+// TestLockedKeychain: with a keychain that keeps nothing, login and connect each log in once, warn
+// once that the token is in memory only, and connect reuses it; nothing is written under $HOME.
 func TestLockedKeychain(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -54,6 +58,19 @@ func TestLockedKeychain(t *testing.T) {
 		}
 	}))
 	defer issuer.Close()
+	serve := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case chapi.AccessPath:
+			fmt.Fprint(w, `[{"instance":"main","level":"read","databases":[{"database":"core","level":"read"}],"roles":[]}]`)
+		default:
+			fmt.Fprint(w, `{"instances":[]}`)
+		}
+	}))
+	defer serve.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serve.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	prevKeychain, prevBrowser := keychain, browser
 	t.Cleanup(func() { keychain, browser = prevKeychain, prevBrowser })
 	keychain = lockedKeychain{}
@@ -69,20 +86,19 @@ func TestLockedKeychain(t *testing.T) {
 	}
 	zero := 0
 	f := &connect.File{CallbackPort: &zero, Environments: map[string]*connect.EnvConfig{"prod": {
-		Server: "localhost:9440", HTTPServer: "https://localhost:8443",
+		Server: "localhost:9440", HTTPServer: serve.URL, ServerCA: ca,
 		Token: connect.TokenConfig{Login: "browser", Issuer: issuer.URL, ClientID: "cli"},
 	}}}
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 	tests := []struct {
 		name      string
-		run       func(t *testing.T) error
-		wantErr   error
+		run       func(log *slog.Logger) error
+		warning   string
 		refreshes int32
 	}{
-		{"login refuses to look done", func(*testing.T) error { return runLogin(ctx, f, "prod", quiet) }, errNoKeychain, 0},
-		{"connect logs in once, then refreshes from memory", func(t *testing.T) error {
-			c, err := newConnector(f, 0, quiet)
+		{"login succeeds and warns", func(log *slog.Logger) error { return runLogin(ctx, f, "prod", log) }, loginMemoryOnly, 1},
+		{"connect logs in once, then refreshes from memory", func(log *slog.Logger) error {
+			c, err := newConnector(f, 0, log)
 			if err != nil {
 				return err
 			}
@@ -95,14 +111,18 @@ func TestLockedKeychain(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			return nil
-		}, nil, 3},
+		}, connect.ConnectMemoryOnly, 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logins.Store(0)
 			refreshes.Store(0)
-			if err := tt.run(t); !errors.Is(err, tt.wantErr) {
-				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			var logs bytes.Buffer
+			if err := tt.run(slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(logs.String(), strconv.Quote(tt.warning)); n != 1 {
+				t.Fatalf("warning %q logged %d times:\n%s", tt.warning, n, logs.String())
 			}
 			if logins.Load() != 1 || refreshes.Load() != tt.refreshes {
 				t.Fatalf("logins %d, refreshes %d; want 1, %d", logins.Load(), refreshes.Load(), tt.refreshes)

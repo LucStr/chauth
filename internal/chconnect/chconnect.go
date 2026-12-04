@@ -40,6 +40,8 @@ type Options struct {
 	OpenBrowser  func(url string) error
 	CallbackPort int
 	Log          *slog.Logger
+	// MemoryOnlyWarning replaces connect's warning when the keychain refuses a refresh token.
+	MemoryOnlyWarning string
 }
 
 // BuildEnvs turns a config checked by connect.File.Validate into environments.
@@ -88,7 +90,7 @@ func BuildEnvs(f *connect.File, o Options) ([]*Env, error) {
 			}
 			e.Tokens = connect.New(connect.Options{
 				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: t.Scope, AuthorizationDetails: details,
-				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t),
+				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t), MemoryOnlyWarning: o.MemoryOnlyWarning,
 			}, o.Log)
 		}
 		envs = append(envs, e)

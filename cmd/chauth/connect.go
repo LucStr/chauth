@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -94,8 +93,12 @@ var (
 )
 
 func newConnector(f *connect.File, callbackPort int, log *slog.Logger) (*chconnect.Connector, error) {
+	return newConnectorWarning(f, callbackPort, log, "")
+}
+
+func newConnectorWarning(f *connect.File, callbackPort int, log *slog.Logger, memoryOnly string) (*chconnect.Connector, error) {
 	envs, err := chconnect.BuildEnvs(f, chconnect.Options{
-		Store: keychain, OpenBrowser: browser, CallbackPort: callbackPort, Log: log,
+		Store: keychain, OpenBrowser: browser, CallbackPort: callbackPort, Log: log, MemoryOnlyWarning: memoryOnly,
 	})
 	if err != nil {
 		return nil, err
@@ -164,22 +167,18 @@ func loginCmd(args []string, logout bool) error {
 	return runLogin(context.Background(), f, name, newLog())
 }
 
-// errNoKeychain refuses a login whose refresh token the keychain could not keep: the next command
-// would otherwise find no login, so login must not look successful.
-var errNoKeychain = errors.New("no unlocked keychain: this login can't be kept; run `chauth connect`, it logs in itself and keeps the token in memory")
+// loginMemoryOnly is login's warning when the keychain keeps nothing: connect then logs in itself.
+const loginMemoryOnly = "no unlocked keychain; token kept in memory only and lost when this command exits; `chauth connect` logs in itself"
 
 func runLogin(ctx context.Context, f *connect.File, name string, log *slog.Logger) error {
 	t := f.Environments[name].Token
-	c, err := newConnector(f, callbackPortOf(f), log)
+	c, err := newConnectorWarning(f, callbackPortOf(f), log, loginMemoryOnly)
 	if err != nil {
 		return err
 	}
 	e, _ := c.Env(name)
 	if err := e.Tokens.(*connect.Connector).Login(ctx); err != nil {
 		return err
-	}
-	if stored, err := keychain.Get(connect.KeychainKey(name, t)); err != nil || stored == "" {
-		return errNoKeychain
 	}
 	if t.AuthorizationDetails == nil {
 		if d, err := e.Discovery(ctx); err == nil {

@@ -3,6 +3,7 @@
 package connect
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -32,7 +33,12 @@ type Options struct {
 	Store       TokenStore
 	// StoreKey names the refresh token in Store.
 	StoreKey string
+	// MemoryOnlyWarning is logged once when Store refuses the refresh token; empty is connect's.
+	MemoryOnlyWarning string
 }
+
+// ConnectMemoryOnly is the warning of a long-running connector whose keychain keeps nothing.
+const ConnectMemoryOnly = "no unlocked keychain; token kept in memory only, you will log in again when chauth connect restarts"
 
 // TokenStore keeps the refresh token between runs.
 type TokenStore interface {
@@ -139,7 +145,7 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 		c.refreshed = tok.RefreshToken
 		if err := c.opts.Store.Set(c.opts.StoreKey, tok.RefreshToken); err != nil && !c.storeWarned {
 			c.storeWarned = true
-			c.log.Warn("no unlocked keychain; token kept in memory only, you will log in again when chauth connect restarts", "error", err)
+			c.log.Warn(cmp.Or(c.opts.MemoryOnlyWarning, ConnectMemoryOnly), "error", err)
 		}
 	}
 	return c.access, nil
