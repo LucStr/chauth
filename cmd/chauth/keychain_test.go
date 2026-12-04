@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/LucStr/chauth/internal/chapi"
 	"github.com/LucStr/chauth/internal/connect"
@@ -109,7 +108,6 @@ func TestLockedKeychain(t *testing.T) {
 				if _, err := e.Tokens.(*connect.Connector).TokenWithoutLogin(ctx); err != nil {
 					return err
 				}
-				time.Sleep(10 * time.Millisecond)
 			}
 			return nil
 		}, connect.ConnectMemoryOnly, 3},

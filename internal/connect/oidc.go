@@ -12,8 +12,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
+
+// loginMu lets one browser login hold the callback port at a time, so a second environment's
+// login waits instead of failing to bind; it is always taken after Connector.mu.
+var loginMu sync.Mutex
 
 // oidcClient bounds every issuer call, so a stalled issuer cannot hold a token fetch forever.
 var oidcClient = &http.Client{Timeout: 30 * time.Second}
@@ -56,6 +61,8 @@ func discover(ctx context.Context, issuer string) (*discovery, error) {
 
 // login runs the authorization code flow with PKCE through the browser and a loopback redirect.
 func (c *Connector) login(ctx context.Context, d *discovery) (*tokenResponse, error) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
 	verifier := randomString(32)
 	challenge := sha256.Sum256([]byte(verifier))
 	state := randomString(16)
