@@ -87,7 +87,8 @@ func TestLockedKeychain(t *testing.T) {
 	zero := 0
 	f := &connect.File{CallbackPort: &zero, Environments: map[string]*connect.EnvConfig{"prod": {
 		Server: "localhost:9440", HTTPServer: serve.URL, ServerCA: ca,
-		Token: connect.TokenConfig{Login: "browser", Issuer: issuer.URL, ClientID: "cli"},
+		Token: connect.TokenConfig{Login: "browser", Issuer: issuer.URL, ClientID: "cli",
+			AuthorizationDetails: []byte(`[{"type":"clickhouse","locations":["https://clickhouse.example.com"],"identifier":"*","actions":["read"]}]`)},
 	}}}
 	ctx := context.Background()
 	tests := []struct {
@@ -96,7 +97,7 @@ func TestLockedKeychain(t *testing.T) {
 		warning   string
 		refreshes int32
 	}{
-		{"login succeeds and warns", func(log *slog.Logger) error { return runLogin(ctx, f, "prod", log) }, loginMemoryOnly, 1},
+		{"login succeeds and warns", func(log *slog.Logger) error { return runLogin(ctx, f, "prod", log) }, shortLivedMemoryOnly, 1},
 		{"connect logs in once, then refreshes from memory", func(log *slog.Logger) error {
 			c, err := newConnector(f, 0, log)
 			if err != nil {
@@ -121,8 +122,9 @@ func TestLockedKeychain(t *testing.T) {
 			if err := tt.run(slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 				t.Fatal(err)
 			}
-			if n := strings.Count(logs.String(), strconv.Quote(tt.warning)); n != 1 {
-				t.Fatalf("warning %q logged %d times:\n%s", tt.warning, n, logs.String())
+			if n := strings.Count(logs.String(), strconv.Quote(tt.warning)); n != 1 || strings.Count(logs.String(), "level=WARN") != 1 ||
+				!strings.Contains(logs.String(), "env=prod") {
+				t.Fatalf("want warning %q once, as the only warning, with env=prod; got %d:\n%s", tt.warning, n, logs.String())
 			}
 			if logins.Load() != 1 || refreshes.Load() != tt.refreshes {
 				t.Fatalf("logins %d, refreshes %d; want 1, %d", logins.Load(), refreshes.Load(), tt.refreshes)

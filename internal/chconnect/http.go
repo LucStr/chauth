@@ -111,7 +111,7 @@ func tokenWithoutLogin(ctx context.Context, e *Env) (string, error) {
 	}
 	tok, err := src.TokenWithoutLogin(ctx)
 	if errors.Is(err, connect.ErrLoginRequired) {
-		return "", fmt.Errorf("chauth connect: not logged in to %s; run chauth login %s, or restart chauth connect without a keychain", e.Name, e.Name)
+		return "", fmt.Errorf("chauth connect: not logged in to %s; run chauth login %s, or without a working keychain restart chauth connect", e.Name, e.Name)
 	}
 	return tok, err
 }

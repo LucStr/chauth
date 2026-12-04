@@ -88,9 +88,8 @@ func (c *Connector) Login(ctx context.Context) error {
 	c.mu.Lock()
 	c.access, c.refreshed = "", ""
 	c.mu.Unlock()
-	if err := c.opts.Store.Delete(c.opts.StoreKey); err != nil {
-		c.log.Warn("could not clear the stored refresh token", "error", err)
-	}
+	// A store that cannot delete cannot keep the new token either; Set's failure is the one warning.
+	_ = c.opts.Store.Delete(c.opts.StoreKey)
 	_, err := c.Token(ctx)
 	return err
 }

@@ -132,7 +132,7 @@ func lsCmd(args []string) error {
 }
 
 func runLs(ctx context.Context, f *connect.File, names []string, log *slog.Logger) error {
-	c, err := newConnector(f, callbackPortOf(f), log)
+	c, err := newConnectorWarning(f, callbackPortOf(f), log, shortLivedMemoryOnly)
 	if err != nil {
 		return err
 	}
@@ -167,12 +167,13 @@ func loginCmd(args []string, logout bool) error {
 	return runLogin(context.Background(), f, name, newLog())
 }
 
-// loginMemoryOnly is login's warning when the keychain keeps nothing: connect then logs in itself.
-const loginMemoryOnly = "no unlocked keychain; token kept in memory only and lost when this command exits; `chauth connect` logs in itself"
+// shortLivedMemoryOnly is the warning of a command that exits soon when the keychain keeps nothing:
+// connect then logs in itself.
+const shortLivedMemoryOnly = "no unlocked keychain; token kept in memory only and lost when this command exits; `chauth connect` logs in itself"
 
 func runLogin(ctx context.Context, f *connect.File, name string, log *slog.Logger) error {
 	t := f.Environments[name].Token
-	c, err := newConnectorWarning(f, callbackPortOf(f), log, loginMemoryOnly)
+	c, err := newConnectorWarning(f, callbackPortOf(f), log, shortLivedMemoryOnly)
 	if err != nil {
 		return err
 	}

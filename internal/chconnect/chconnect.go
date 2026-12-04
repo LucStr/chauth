@@ -88,10 +88,14 @@ func BuildEnvs(f *connect.File, o Options) ([]*Env, error) {
 				}
 				details = buf.String()
 			}
+			log := o.Log
+			if log != nil {
+				log = log.With("env", name)
+			}
 			e.Tokens = connect.New(connect.Options{
 				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: t.Scope, AuthorizationDetails: details,
 				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t), MemoryOnlyWarning: o.MemoryOnlyWarning,
-			}, o.Log)
+			}, log)
 		}
 		envs = append(envs, e)
 	}
@@ -206,6 +210,9 @@ func (c *Connector) route(target, env string) (*Env, string, error) {
 // HTTP requests, which never open a browser, work on a machine whose keychain keeps nothing.
 func (c *Connector) LogInMissing(ctx context.Context) {
 	for _, name := range c.names {
+		if ctx.Err() != nil {
+			return
+		}
 		src, ok := c.envs[name].Tokens.(interface {
 			Token(context.Context) (string, error)
 			TokenWithoutLogin(context.Context) (string, error)
@@ -215,19 +222,18 @@ func (c *Connector) LogInMissing(ctx context.Context) {
 		}
 		_, err := src.TokenWithoutLogin(ctx)
 		if errors.Is(err, connect.ErrLoginRequired) {
-			c.log.Info("not logged in; logging in before serving", "env", name)
+			c.log.Info("not logged in; logging in", "env", name)
 			_, err = src.Token(ctx)
 		}
-		if err != nil {
-			c.log.Warn("could not get a token; connections will try again", "env", name, "error", err)
+		if err != nil && ctx.Err() == nil {
+			c.log.Warn(fmt.Sprintf("could not log in to %s: %v; restart chauth connect to try again (with a working keychain, chauth login %s also works)", name, err, name), "env", name)
 		}
 	}
 }
 
-// Run logs in where needed, then listens on every listener and serves until ctx ends or a listener
-// fails; open native connections are waited for, open HTTP requests get 5 s.
+// Run listens on every listener and serves until ctx ends or a listener fails, logging in where
+// needed only once serving; open native connections are waited for, open HTTP requests get 5 s.
 func (c *Connector) Run(ctx context.Context, listeners []Listener) error {
-	c.LogInMissing(ctx)
 	type server struct {
 		ln     net.Listener
 		native bool
@@ -267,6 +273,7 @@ func (c *Connector) Run(ctx context.Context, listeners []Listener) error {
 			}
 		}()
 	}
+	go c.LogInMissing(ctx)
 	var err error
 	for range servers {
 		if e := <-errs; e != nil && err == nil {

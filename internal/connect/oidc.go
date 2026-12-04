@@ -15,6 +15,9 @@ import (
 	"time"
 )
 
+// oidcClient bounds every issuer call, so a stalled issuer cannot hold a token fetch forever.
+var oidcClient = &http.Client{Timeout: 30 * time.Second}
+
 type discovery struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
@@ -33,7 +36,7 @@ func discover(ctx context.Context, issuer string) (*discovery, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := oidcClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +152,7 @@ func (c *Connector) tokenRequest(ctx context.Context, d *discovery, form url.Val
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := oidcClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
