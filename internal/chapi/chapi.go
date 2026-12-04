@@ -28,16 +28,10 @@ type Discovery struct {
 	HTTP     string `json:"http"`
 	Issuer   string `json:"issuer"`
 	Audience string `json:"audience"`
-	Scopes   Scopes `json:"scopes"`
 	// DetailsType is the authorization_details type a connector asks for; empty means clickhouse.
 	DetailsType string     `json:"details_type,omitempty"`
 	Instances   []Instance `json:"instances"`
 	AccessHelp  string     `json:"access_help,omitempty"`
-}
-
-type Scopes struct {
-	Read  string `json:"read"`
-	Write string `json:"write"`
 }
 
 type Instance struct {

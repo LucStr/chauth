@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Breaking: RFC 9396 rows decide access at every level ([ADR 0009](docs/adr/0009-rar-rows-decide-access.md)),
+  through pgauth's `pkg/rar`. `ChRole.spec.rows` (`{identifier: "*" | <db>/* | <db>/<table>, actions}`)
+  replaces `spec.grants`; named roles move to `spec.roles` and need a token covering `{*: <level>}`.
+  Token rows use the same identifiers and actions `read`, `append`, `modify`, `remove`, `write`;
+  bare database identifiers and `tables`/`verbs` rows refuse the token. Table rows add direct
+  privileges on top of the database's template role instead of replacing it.
+- Breaking: `oidc.scopes` and discovery's `scopes` are gone; the connector's `scope` defaults to
+  `openid offline_access email groups`.
+
 ## v0.3.1
 
 - Fix: on a host without an unlocked keychain (a headless Linux VM without Secret Service), `chauth

@@ -19,6 +19,7 @@ import (
 
 	"github.com/LucStr/chauth/internal/config"
 	"github.com/LucStr/chauth/internal/rbac"
+	"github.com/LucStr/pgauth/pkg/rar"
 )
 
 // DefaultDatabase is what an empty target database means, as in ClickHouse itself.
@@ -364,15 +365,17 @@ func (in Instance) RoleFor(db string, level rbac.Level) string {
 	return strings.NewReplacer("{database}", db, "{level}", in.Cap(db, level).String()).Replace(in.RoleTemplate)
 }
 
-// CheckReadOnly returns an error for every grant that names a read-only database at write level;
-// "*" grants are allowed and capped by Cap.
+// CheckReadOnly returns an error for every row that names a read-only database or one of its
+// tables with more than read; "*" rows are allowed and capped to read there.
 func (c *Config) CheckReadOnly(res *rbac.Resources) rbac.Errors {
 	var errs rbac.Errors
 	for _, r := range res.Roles {
-		for _, g := range r.Grants {
-			in, ok := c.Instance(g.Instance)
-			if ok && g.Level == rbac.Write && slices.Contains(in.ReadOnlyDatabases, g.Database) {
-				errs = append(errs, rbac.Error{Pos: g.Pos, Msg: fmt.Sprintf("database %s/%s is read-only (instances[].readOnlyDatabases); grant it at level read", g.Instance, g.Database)})
+		for _, row := range r.Rows {
+			db, _, _ := strings.Cut(row.Identifier, "/")
+			for _, in := range c.Instances {
+				if row.Identifier != "*" && row.Actions&^rar.Read != 0 && slices.Contains(in.ReadOnlyDatabases, db) {
+					errs = append(errs, rbac.Error{Pos: r.Pos, Msg: fmt.Sprintf("row %s: database %s/%s is read-only (instances[].readOnlyDatabases); give it actions [read]", row.Identifier, in.Name, db)})
+				}
 			}
 		}
 	}
@@ -381,9 +384,9 @@ func (c *Config) CheckReadOnly(res *rbac.Resources) rbac.Errors {
 
 // UpstreamRoles are the roles a temp user is granted for g: one template role per database at its
 // level, plus the named roles; sorted and without duplicates.
-func (in Instance) UpstreamRoles(g rbac.Granted) []string {
-	out := slices.Clone(g.Roles)
-	for db, lv := range g.Databases {
+func (in Instance) UpstreamRoles(databases map[string]rbac.Level, roles []string) []string {
+	out := slices.Clone(roles)
+	for db, lv := range databases {
 		if lv > rbac.None {
 			out = append(out, in.RoleFor(db, lv))
 		}
@@ -400,7 +403,7 @@ func (in Instance) GrantableRoles() []string {
 	return slices.Compact(out)
 }
 
-// GrantableTables are the direct privileges a run token can give: every verb on each database
+// GrantableTables are the direct privileges a token's table rows can give: every verb on each database
 // outside readOnlyDatabases as a whole-database grant, and on a read-only database select on what its
 // read role holds in roleGrants. The admin needs them WITH GRANT OPTION.
 func (in Instance) GrantableTables(roleGrants []rbac.RoleGrant) []rbac.TableGrant {

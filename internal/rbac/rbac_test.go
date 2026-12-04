@@ -6,12 +6,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/LucStr/pgauth/pkg/rar"
 )
 
 var (
@@ -32,9 +33,11 @@ func TestLint(t *testing.T) {
 		{"database, wildcard and named-role grants, bindings to own and generated roles", header + `kind: ChRole
 metadata: {name: analytics}
 spec:
-  grants:
-    - {instance: main, database: core, level: write}
-    - {instance: main, database: "*", level: read}
+  rows:
+    - {identifier: core/*, actions: [write]}
+    - {identifier: "*", actions: [read]}
+    - {identifier: otel/spans, actions: [append]}
+  roles:
     - {instance: main, role: chauth_querylog_read, level: read}
 ---
 ` + header + `kind: ChRoleBinding
@@ -70,7 +73,7 @@ spec: {roleRef: {kind: ChRole, name: main.otel.read}, subjects: [{kind: User, na
 `, instances, []string{"a.yaml:6: duplicate ChRoleBinding x, first defined at a.yaml:1"}, nil},
 		{"role with a built-in name", header + `kind: ChRole
 metadata: {name: main.core.read}
-spec: {grants: [{instance: main, database: core, level: write}]}
+spec: {rows: [{identifier: core/*, actions: [write]}]}
 `, instances, []string{"a.yaml:1: ChRole main.core.read has the name of a built-in role"}, nil},
 		{"roleRef to a missing role", header + `kind: ChRoleBinding
 metadata: {name: x}
@@ -82,27 +85,38 @@ spec:
 metadata: {name: x}
 spec: {roleRef: {kind: ChRole, name: admin}, subjects: [{kind: User, name: a}]}
 `, instances, []string{"a.yaml:4: roleRef admin names no ChRole"}, nil},
-		{"grants outside the config", header + `kind: ChRole
+		{"rows and roles outside the config", header + `kind: ChRole
 metadata: {name: x}
 spec:
-  grants:
-    - {instance: logs, database: otel, level: read}
-    - {instance: main, database: billing, level: read}
-`, instances, []string{"a.yaml:6: instance logs is not configured", "a.yaml:7: database main/billing is not configured"}, nil},
-		{"database and role together, bad role name", header + `kind: ChRole
+  rows:
+    - {identifier: billing/*, actions: [read]}
+  roles:
+    - {instance: logs, role: chauth_querylog_read, level: read}
+`, instances, []string{"a.yaml:1: row billing/* names a database no instance serves", "a.yaml:8: instance logs is not configured"}, nil},
+		{"old shapes and malformed rows are refused", header + `kind: ChRole
 metadata: {name: x}
 spec:
-  grants:
-    - {instance: main, database: core, role: chauth_querylog_read, level: read}
+  grants: [{instance: main, database: core, level: read}]
+---
+` + header + `kind: ChRole
+metadata: {name: y}
+spec:
+  rows:
+    - {identifier: main/core/items, actions: [read]}
+    - {identifier: core/*, actions: [Read]}
+    - {identifier: core/*, actions: [read], tables: [items]}
+    - {identifier: otel/*, actions: [read]}
+    - {identifier: otel/*, actions: []}
+  roles:
     - {instance: main, role: "Bad Role", level: read}
-`, instances, []string{"a.yaml:6: spec.grants[] names both database and role", `a.yaml:7: spec.grants[].role "Bad Role" must be`}, nil},
+`, instances, []string{"a.yaml:5: unknown field spec.grants", "a.yaml:5: spec.rows is required", "a.yaml:12: spec.rows[]: bad identifier", `a.yaml:13: spec.rows[]: core/*: bad action: unknown action "Read"`, "a.yaml:14: unknown field spec.rows[].tables", "a.yaml:12: spec.rows: duplicate identifier: otel/*", `a.yaml:18: spec.roles[].role "Bad Role" must be`}, nil},
 		{"role outside the allowlist", header + `kind: ChRole
 metadata: {name: x}
-spec: {grants: [{instance: main, role: chauth_secrets, level: read}]}
+spec: {rows: [], roles: [{instance: main, role: chauth_secrets, level: read}]}
 `, instances, []string{"a.yaml:4: role chauth_secrets is not in instance main's roles allowlist"}, nil},
 		{"bad subject kind and level", header + `kind: ChRole
 metadata: {name: x}
-spec: {grants: [{instance: main, database: core, level: admin}]}
+spec: {rows: [], roles: [{instance: main, role: chauth_querylog_read, level: admin}]}
 ---
 ` + header + `kind: ChRoleBinding
 metadata: {name: y}
@@ -110,13 +124,13 @@ spec:
   roleRef: {kind: ChRole, name: x}
   subjects:
     - {kind: ServiceAccount, name: a}
-`, instances, []string{"a.yaml:4: spec.grants[].level must be read or write", "a.yaml:12: spec.subjects[].kind must be User or Group"}, nil},
+`, instances, []string{"a.yaml:4: spec.roles[].level must be read or write", "a.yaml:12: spec.subjects[].kind must be User or Group"}, nil},
 		{"empty file", "", instances, []string{"a.yaml:1: file has no ChRole or ChRoleBinding"}, nil},
 		{"file with only comments", "# bindings go here\n---\n", instances, []string{"a.yaml:1: file has no ChRole or ChRoleBinding"}, nil},
 		{"broken YAML", header + "kind: ChRole\nmetadata: {name: x\n", instances, []string{"a.yaml:2: yaml: line 2:"}, nil},
 		{"without a config, instances and generated roles are not checked", header + `kind: ChRole
 metadata: {name: x}
-spec: {grants: [{instance: logs, database: otel, level: read}]}
+spec: {rows: [{identifier: billing/*, actions: [read]}], roles: [{instance: logs, role: r, level: read}]}
 ---
 ` + header + `kind: ChRoleBinding
 metadata: {name: y}
@@ -203,7 +217,7 @@ func TestReloadWaitsForFilesToSettle(t *testing.T) {
 	if err := store.Update(files); err != nil {
 		t.Fatal(err)
 	}
-	if l := store.Policy().Grants(Who{User: "second@example.com"}, "main", Write).Databases["core"]; l != Read {
+	if l := coreLevel(store.Policy(), "second@example.com"); l != Read {
 		t.Fatalf("level = %v, want read from the settled file", l)
 	}
 }
@@ -229,7 +243,7 @@ func TestLastValidWins(t *testing.T) {
 		if s.Policy() == nil {
 			return None
 		}
-		return s.Policy().Grants(Who{User: "alice@example.com"}, "main", Write).Databases["core"]
+		return coreLevel(s.Policy(), "alice@example.com")
 	}
 	waitFor := func(what string, ok func() bool) {
 		t.Helper()
@@ -284,11 +298,16 @@ func TestGrants(t *testing.T) {
 	policy, err := Load([]File{{Name: "a.yaml", Data: []byte(header + `kind: ChRole
 metadata: {name: analytics}
 spec:
-  grants:
-    - {instance: main, database: "*", level: read}
-    - {instance: main, database: core, level: write}
+  rows:
+    - {identifier: "*", actions: [read]}
+    - {identifier: core/*, actions: [write]}
+  roles:
     - {instance: main, role: querylog, level: read}
     - {instance: main, role: ddl_audit, level: write}
+---
+` + header + `kind: ChRole
+metadata: {name: otel-spans}
+spec: {rows: [{identifier: otel/spans, actions: [append]}]}
 ---
 ` + header + `kind: ChRoleBinding
 metadata: {name: analysts}
@@ -297,6 +316,10 @@ spec: {roleRef: {kind: ChRole, name: analytics}, subjects: [{kind: Group, name: 
 ` + header + `kind: ChRoleBinding
 metadata: {name: alice}
 spec: {roleRef: {kind: ChRole, name: other.core.write}, subjects: [{kind: User, name: alice@example.com}]}
+---
+` + header + `kind: ChRoleBinding
+metadata: {name: bob}
+spec: {roleRef: {kind: ChRole, name: otel-spans}, subjects: [{kind: User, name: bob@example.com}]}
 `)}}, chInstances, Instances{"main": {"querylog", "ddl_audit"}})
 	if err != nil {
 		t.Fatal(err)
@@ -305,21 +328,27 @@ spec: {roleRef: {kind: ChRole, name: other.core.write}, subjects: [{kind: User, 
 	tests := []struct {
 		who      Who
 		instance string
-		cap      Level
-		dbs      map[string]Level
+		rows     string // the union, as identifier=actions
 		roles    []string
 		bindings []string
 	}{
-		{analyst, "main", Write, map[string]Level{"core": Write, "otel": Read}, []string{"ddl_audit", "querylog"}, []string{"analysts"}},
-		{analyst, "main", Read, map[string]Level{"core": Read, "otel": Read}, []string{"querylog"}, []string{"analysts"}},
-		{analyst, "main", None, map[string]Level{}, nil, nil},
-		{analyst, "other", Read, map[string]Level{"core": Read}, nil, []string{"alice"}},
-		{Who{User: "someone@example.com"}, "main", Write, map[string]Level{}, nil, nil},
+		{analyst, "main", "*=[read] core/*=[read,append,modify,remove]", []string{"querylog", "ddl_audit"}, []string{"analysts", "alice"}},
+		{analyst, "other", "*=[read] core/*=[read,append,modify,remove]", nil, []string{"analysts", "alice"}},
+		{Who{User: "bob@example.com"}, "main", "otel/spans=[append]", nil, []string{"bob"}},
+		{Who{User: "bob@example.com"}, "other", "", nil, nil},
+		{Who{User: "someone@example.com"}, "main", "", nil, nil},
 	}
 	for i, tt := range tests {
-		g := policy.Grants(tt.who, tt.instance, tt.cap)
-		if !reflect.DeepEqual(g.Databases, tt.dbs) || !slices.Equal(g.Roles, tt.roles) || !slices.Equal(g.Bindings, tt.bindings) {
-			t.Errorf("row %d: got %+v, want %v %v %v", i, g, tt.dbs, tt.roles, tt.bindings)
+		g := policy.Grants(tt.who, tt.instance)
+		var rows, roles []string
+		for _, r := range g.Rows {
+			rows = append(rows, r.Identifier+"="+r.Actions.String())
+		}
+		for _, r := range g.Roles {
+			roles = append(roles, r.Role)
+		}
+		if strings.Join(rows, " ") != tt.rows || !slices.Equal(roles, tt.roles) || !slices.Equal(g.Bindings, tt.bindings) {
+			t.Errorf("row %d: got %v %v %v, want %q %v %v", i, rows, roles, g.Bindings, tt.rows, tt.roles, tt.bindings)
 		}
 	}
 }
@@ -380,7 +409,7 @@ func TestRulesDirGone(t *testing.T) {
 				if phase == "startup" && (st.Loaded || store.Policy() != nil) {
 					t.Fatal("serve has rules from a directory that holds none")
 				}
-				if phase == "reload" && (!st.Loaded || store.Policy().Grants(Who{User: "alice@example.com"}, "main", Write).Databases["core"] != Read) {
+				if phase == "reload" && (!st.Loaded || coreLevel(store.Policy(), "alice@example.com") != Read) {
 					t.Fatal("the last valid set was replaced")
 				}
 			})
@@ -389,6 +418,10 @@ func TestRulesDirGone(t *testing.T) {
 	if _, err := ReadDir(t.TempDir()); err == nil || !strings.Contains(err.Error(), "holds no *.yaml rule file") {
 		t.Errorf("ReadDir of an empty directory: %v", err)
 	}
+}
+
+func coreLevel(p *Policy, user string) Level {
+	return Effective([][]rar.Row{p.Grants(Who{User: user}, "main").Rows}, "core").Level
 }
 
 func waitUntil(t *testing.T, ok func() bool) {

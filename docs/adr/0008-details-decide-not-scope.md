@@ -1,5 +1,7 @@
 # Authorization details decide, not scope
 
+Superseded in part by [0009](0009-rar-rows-decide-access.md): scopes are gone from config and discovery; a token without the claim is `{*: [read]}`.
+
 Supersedes the scope cap of [0007](0007-authorization-details.md) (bindings ∩ scope cap ∩ rows).
 
 Access is role bindings ∩ the token's `authorization_details` rows; the OAuth scope a token carries decides nothing. A scope says read or write for every database at once, which the rows already say per database, and an issuer that grants a write row only with the write scope makes the scope a coarser copy of the rows. Two places deciding the same thing can disagree, and a reader of the rules or of an audit line has to know both. So chauth stops reading the `scope` claim, no longer refuses a token that has neither scope, and logs no `scope_cap`.

@@ -45,13 +45,18 @@ type TokenConfig struct {
 	Issuer   string `json:"issuer,omitempty"`
 	ClientID string `json:"clientId,omitempty"`
 	Resource string `json:"resource,omitempty"`
-	Scope    string `json:"scope,omitempty"`
+	// Scope defaults to LoginScope; authorization details alone pick the database access.
+	Scope string `json:"scope,omitempty"`
 	// AuthorizationDetails is sent on the authorize request; without it serve gives a token read only.
 	AuthorizationDetails json.RawMessage `json:"authorizationDetails,omitempty"`
 	File                 string          `json:"file,omitempty"`
 	Field                string          `json:"field,omitempty"`
 	StatusFile           string          `json:"statusFile,omitempty"`
 }
+
+// LoginScope is what a browser login asks for besides its authorization details; the issuer picks
+// the audience from the resource parameter.
+const LoginScope = "openid offline_access email groups"
 
 // LoadFile reads connect.yaml; a missing file is an empty config.
 func LoadFile(path string) (*File, error) {

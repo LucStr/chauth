@@ -55,7 +55,7 @@ func TestUnknownKeyRefetch(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, err := jwt.Signed(signer).Claims(map[string]any{"iss": srv.URL, "aud": "aud", "sub": "s", "email": "a@example.com",
-			"client_id": "cli", "exp": time.Now().Add(time.Hour).Unix(), "scope": "clickhouse:read"}).Serialize()
+			"client_id": "cli", "exp": time.Now().Add(time.Hour).Unix()}).Serialize()
 		if err != nil {
 			t.Fatal(err)
 		}

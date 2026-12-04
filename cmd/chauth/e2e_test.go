@@ -60,9 +60,10 @@ const rules = `apiVersion: chauth.dev/v1alpha1
 kind: ChRole
 metadata: {name: alice}
 spec:
-  grants:
-    - {instance: main, database: core, level: write}
-    - {instance: main, database: system, level: write}
+  rows:
+    - {identifier: core/*, actions: [write]}
+    - {identifier: system/*, actions: [read]}
+  roles:
     - {instance: main, role: chauth_querylog_read, level: read}
 ---
 apiVersion: chauth.dev/v1alpha1

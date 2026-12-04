@@ -1,75 +1,170 @@
 package rbac
 
 import (
-	"reflect"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/LucStr/chauth/internal/token"
+	"github.com/LucStr/pgauth/pkg/rar"
 )
 
+const audience = "https://clickhouse.example.test"
+
+func claimRows(t *testing.T, claim string) []rar.Row {
+	t.Helper()
+	var raw []byte
+	if claim != "" {
+		raw = []byte(claim)
+	}
+	rows, err := rar.Parse(rar.ClickHouse, audience, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func claim(rows ...string) string {
+	for i, r := range rows {
+		rows[i] = `{"type":"clickhouse","locations":["` + audience + `"],` + r + `}`
+	}
+	return "[" + strings.Join(rows, ",") + "]"
+}
+
+func configRows(t *testing.T, s string) []rar.Row {
+	t.Helper()
+	rows, err := rar.ParseRows(rar.ClickHouse, []byte(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func describe(a Access) string {
+	s := a.Level.String()
+	for _, g := range a.Tables {
+		s += " " + g.Table + ":" + g.Verb
+	}
+	return s
+}
+
 func TestEffective(t *testing.T) {
-	row := func(id string, actions ...string) token.Detail {
-		return token.Detail{Type: "clickhouse", Identifier: id, Actions: actions}
-	}
-	tables := func(id string, rules ...token.TableRule) token.Detail {
-		return token.Detail{Type: "clickhouse", Identifier: id, Tables: rules}
-	}
-	tbl := func(name string, verbs ...string) token.TableRule { return token.TableRule{Name: name, Verbs: verbs} }
-	tg := func(table, verb string) TableGrant { return TableGrant{Database: "core", Table: table, Verb: verb} }
+	const (
+		write = `[{"identifier":"*","actions":["write"]}]`
+		read  = `[{"identifier":"core/*","actions":["read"]}]`
+	)
 	tests := []struct {
-		name    string
-		granted Level
-		details []token.Detail
-		want    Access
-		err     string
-		roleCap Level
+		name, bindings, claim string // claim "" is a token without the claim
+		readOnly              []string
+		want                  string // "<level> <table:verb>..."
 	}{
-		{"no claim caps at read", Write, nil, Access{Level: Read}, "", Read},
-		{"no claim, no binding", None, nil, Access{}, "", Read},
-		{"star write with write binding writes", Write, []token.Detail{row("*", "write")}, Access{Level: Write}, "", Write},
-		{"empty claim denies", Write, []token.Detail{}, Access{}, "no row", None},
-		{"star read", Write, []token.Detail{row("*", "read")}, Access{Level: Read}, "", Read},
-		{"table rows elsewhere drop named roles", Write, []token.Detail{row("*", "write"), tables("otel", tbl("spans", "select"))}, Access{Level: Write}, "", None},
-		{"db override beats star", Write, []token.Detail{row("*", "read"), row("core", "write")}, Access{Level: Write}, "", Read},
-		{"override narrows below star", Write, []token.Detail{row("*", "write"), row("core", "read")}, Access{Level: Read}, "", Read},
-		{"write never exceeds bindings", Read, []token.Detail{row("core", "read", "write")}, Access{Level: Read}, "", None},
-		{"unmatched db denied", Write, []token.Detail{row("otel", "write")}, Access{}, "no row", None},
-		{"tables within db consent", Write,
-			[]token.Detail{row("core", "write"), tables("core", tbl("items", "insert", "select"))},
-			Access{Level: Write, Tables: []TableGrant{tg("items", "insert"), tg("items", "select")}}, "", None},
-		{"consent db read refuses run insert", Write,
-			[]token.Detail{row("core", "read"), tables("core", tbl("items", "insert"))}, Access{}, "beyond read", None},
-		{"consent star read refuses run insert", Write,
-			[]token.Detail{row("*", "read"), tables("core", tbl("items", "insert"))}, Access{}, "beyond read", None},
-		{"consent star read keeps run select", Write,
-			[]token.Detail{row("*", "read"), tables("core", tbl("items", "insert", "select"))},
-			Access{Level: Read, Tables: []TableGrant{tg("items", "select")}}, "", None},
-		{"db consent beats star for run", Write,
-			[]token.Detail{row("*", "read"), row("core", "write"), tables("core", tbl("items", "delete"))},
-			Access{Level: Write, Tables: []TableGrant{tg("items", "delete")}}, "", None},
-		{"select only is read", Write, []token.Detail{tables("core", tbl("items", "select"))},
-			Access{Level: Read, Tables: []TableGrant{tg("items", "select")}}, "", None},
-		{"verbs beyond bindings dropped", Read, []token.Detail{tables("core", tbl("items", "update", "select"), tbl("big", "delete"))},
-			Access{Level: Read, Tables: []TableGrant{tg("items", "select")}}, "", None},
-		{"only verbs beyond bindings", Read, []token.Detail{tables("core", tbl("items", "delete"))}, Access{}, "beyond read", None},
-		{"rows merged, duplicates once", Write,
-			[]token.Detail{tables("core", tbl("big", "update")), tables("core", tbl("big", "update"), tbl("items", "delete"))},
-			Access{Level: Write, Tables: []TableGrant{tg("big", "update"), tg("items", "delete")}}, "", None},
+		{"no claim caps write bindings at read", write, "", nil, "read"},
+		{"no claim keeps read bindings", read, "", nil, "read"},
+		{"empty claim denies", write, "[]", nil, "none"},
+		{"star write writes", write, claim(`"identifier":"*","actions":["write"]`), nil, "write"},
+		{"database row beats star", write, claim(`"identifier":"*","actions":["read"]`, `"identifier":"core/*","actions":["write"]`), nil, "write"},
+		{"details never raise the bindings", read, claim(`"identifier":"core/*","actions":["write"]`), nil, "read"},
+		{"other database only denies", write, claim(`"identifier":"otel/*","actions":["write"]`), nil, "none"},
+		{"database read plus one table modify", write, claim(`"identifier":"core/*","actions":["read"]`, `"identifier":"core/items","actions":["modify"]`), nil, "read items:update"},
+		{"tables only", write, claim(`"identifier":"core/items","actions":["remove"]`, `"identifier":"core/big","actions":["append"]`), nil, "none big:insert items:select items:delete"},
+		{"table rows over read bindings drop to select", read, claim(`"identifier":"core/items","actions":["write"]`), nil, "none items:select"},
+		{"an excluded table lowers the database to tables", write, claim(`"identifier":"core/*","actions":["write"]`, `"identifier":"core/secret","actions":[]`), nil, "none"},
+		{"read-only database caps write", write, claim(`"identifier":"*","actions":["write"]`), []string{"core"}, "read"},
+		{"read-only database caps table rows", write, claim(`"identifier":"core/items","actions":["write"]`), []string{"core"}, "none items:select"},
+		{"table bindings reach that table only", `[{"identifier":"core/items","actions":["read"]}]`, claim(`"identifier":"*","actions":["write"]`), nil, "none items:select"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Effective(tt.granted, tt.details, "core")
-			if (tt.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tt.err) {
-				t.Fatalf("err = %v, want %q", err, tt.err)
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("Effective = %+v, want %+v", got, tt.want)
-			}
-			if rc := RoleCap(tt.details); rc != tt.roleCap {
-				t.Errorf("RoleCap = %s, want %s", rc, tt.roleCap)
+			levels := [][]rar.Row{configRows(t, tt.bindings), ReadOnlyCap(tt.readOnly), claimRows(t, tt.claim)}
+			if got := describe(Effective(levels, "core")); got != tt.want {
+				t.Fatalf("Effective = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRoleAllowed(t *testing.T) {
+	tests := []struct {
+		name, claim string
+		level       Level
+		want        bool
+	}{
+		{"star read lets a read role through", claim(`"identifier":"*","actions":["read"]`), Read, true},
+		{"no claim lets a read role through", "", Read, true},
+		{"star read keeps a write role out", claim(`"identifier":"*","actions":["read"]`), Write, false},
+		{"star write lets a write role through", claim(`"identifier":"*","actions":["write"]`), Write, true},
+		{"one table keeps it out", claim(`"identifier":"core/items","actions":["read"]`), Read, false},
+		{"a database keeps it out", claim(`"identifier":"core/*","actions":["write"]`), Read, false},
+		{"an exclusion keeps it out", claim(`"identifier":"*","actions":["read"]`, `"identifier":"core/secret","actions":[]`), Read, false},
+		{"empty claim keeps it out", "[]", Read, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RoleAllowed(claimRows(t, tt.claim), tt.level); got != tt.want {
+				t.Fatalf("RoleAllowed = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCompileVectors runs pgauth's clickhouse compile vectors through Effective's verb mapping.
+func TestCompileVectors(t *testing.T) {
+	b, err := os.ReadFile("testdata/rar-vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Compile []struct {
+			Name, Engine, DB string
+			Access           []struct {
+				Identifier string   `json:"identifier"`
+				Actions    []string `json:"actions"`
+			}
+			Grants []struct {
+				Identifier string   `json:"identifier"`
+				Privileges []string `json:"privileges"`
+			}
+		}
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, tt := range v.Compile {
+		if tt.Engine != "clickhouse" {
+			continue
+		}
+		n++
+		t.Run(tt.Name, func(t *testing.T) {
+			raw, _ := json.Marshal(tt.Access)
+			got := Effective([][]rar.Row{configRows(t, string(raw))}, tt.DB)
+			var want Access
+			for _, g := range tt.Grants {
+				if g.Identifier == tt.DB+"/*" {
+					want.Level = Read
+					if slices.Contains(g.Privileges, "INSERT") {
+						want.Level = Write
+					}
+					continue
+				}
+				_, table, _ := strings.Cut(g.Identifier, "/")
+				for _, p := range g.Privileges {
+					for _, verb := range []string{"select", "insert", "update", "delete"} {
+						if (TableGrant{Verb: verb}).Privilege() == p {
+							want.Tables = append(want.Tables, TableGrant{tt.DB, table, verb})
+						}
+					}
+				}
+			}
+			if describe(got) != describe(want) {
+				t.Fatalf("Effective = %q, want %q", describe(got), describe(want))
+			}
+		})
+	}
+	if n == 0 {
+		t.Fatal(fmt.Errorf("no clickhouse compile vectors"))
 	}
 }
 

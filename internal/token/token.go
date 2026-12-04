@@ -19,6 +19,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/LucStr/chauth/internal/config"
+	"github.com/LucStr/pgauth/pkg/rar"
 )
 
 type Claims struct {
@@ -28,8 +29,8 @@ type Claims struct {
 	// Groups carry the configured prefix.
 	Groups []string
 	Expiry time.Time
-	// Details are the authorization_details rows for chauth; nil when the token has no such claim.
-	Details []Detail
+	// Details are the token's level of authorization_details rows: {*: read} without the claim.
+	Details []rar.Row
 }
 
 type Verifier struct {
@@ -243,39 +244,25 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	for _, g := range groups {
 		c.Groups = append(c.Groups, v.cfg.GroupsPrefix+g)
 	}
-	if c.Details, err = details(tok, v.cfg.DetailsType, v.cfg.Audience); err != nil {
+	var payload json.RawMessage
+	if err := tok.Claims(&payload); err != nil {
+		return Claims{}, fmt.Errorf("%w: %v", ErrDenied, err)
+	}
+	details, err := rar.FindClaim(payload)
+	if err != nil {
 		return Claims{}, fmt.Errorf("%w: claim %s: %v", ErrDenied, DetailsClaim, err)
 	}
-	if c.Details == nil && slices.Contains(v.cfg.RequireDetailsClients, c.ClientID) {
+	if details == nil && slices.Contains(v.cfg.RequireDetailsClients, c.ClientID) {
 		return Claims{}, fmt.Errorf("%w: client %q must send the %s claim", ErrDenied, c.ClientID, DetailsClaim)
+	}
+	if c.Details, err = rar.Parse(rar.ClickHouse.WithType(v.cfg.DetailsType), v.cfg.Audience, details); err != nil {
+		return Claims{}, fmt.Errorf("%w: claim %s: %v", ErrDenied, DetailsClaim, err)
 	}
 	return c, nil
 }
 
-// details reads the claim from the raw payload, so its key must be spelled exactly and appear once.
-func details(tok *oidc.IDToken, typ, audience string) ([]Detail, error) {
-	var payload json.RawMessage
-	if err := tok.Claims(&payload); err != nil {
-		return nil, err
-	}
-	fields, err := ObjectFields(payload)
-	if err != nil {
-		return nil, err
-	}
-	var raw json.RawMessage
-	for _, f := range fields {
-		if f.Key == DetailsClaim {
-			if raw != nil {
-				return nil, errors.New("appears twice")
-			}
-			raw = f.Value
-		}
-	}
-	if raw == nil {
-		return nil, nil
-	}
-	return ParseDetails(raw, typ, audience)
-}
+// DetailsClaim holds RFC 9396 authorization details.
+const DetailsClaim = "authorization_details"
 
 func reason(err error) string {
 	var expired *oidc.TokenExpiredError

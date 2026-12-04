@@ -24,7 +24,7 @@ func (e *Env) Discovery(ctx context.Context) (*chapi.Discovery, error) {
 }
 
 // BuildAuthorizationDetails is the authorization_details a login asks for: one row on every database
-// of d's audience, read or write; a write row needs the write scope in the same request.
+// of d's audience, read or write.
 func BuildAuthorizationDetails(d *chapi.Discovery, write bool) string {
 	typ, action := d.DetailsType, "read"
 	if typ == "" {

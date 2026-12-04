@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/LucStr/pgauth/pkg/rar"
 )
 
 const APIVersion = "chauth.dev/v1alpha1"
@@ -43,19 +45,18 @@ type Pos struct {
 
 func (p Pos) String() string { return fmt.Sprintf("%s:%d", p.File, p.Line) }
 
-type Grant struct {
-	Instance string
-	// Database "*" means every database of the instance; empty when Role is set.
-	Database string
-	// Role names an upstream role granted as is.
-	Role  string
-	Level Level
-	Pos   Pos
+// NamedRole gives one upstream role from an instance's allowlist, granted as is.
+type NamedRole struct {
+	Instance, Role string
+	Level          Level
+	Pos            Pos
 }
 
 type Role struct {
-	Name    string
-	Grants  []Grant
+	Name string
+	// Rows apply on every instance that serves the database they name.
+	Rows    []rar.Row
+	Roles   []NamedRole
 	Builtin bool
 	Pos     Pos
 }
@@ -239,42 +240,74 @@ func (p *parser) object(n *yaml.Node, res *Resources) {
 }
 
 func (p *parser) role(spec *yaml.Node, name string) *Role {
-	m := p.fields(spec, "spec", "grants")
+	m := p.fields(spec, "spec", "rows", "roles")
 	if m == nil {
 		return nil
 	}
-	r := &Role{Name: name}
-	for _, g := range p.list(m, "grants", "spec", spec) {
-		gm := p.fields(g, "spec.grants[]", "instance", "database", "role", "level")
+	if _, ok := m["rows"]; !ok {
+		p.errorf(spec, "spec.rows is required; [] gives no database")
+		return nil
+	}
+	r := &Role{Name: name, Rows: p.rows(m["rows"])}
+	if _, ok := m["roles"]; !ok {
+		return r
+	}
+	for _, g := range p.list(m, "roles", "spec", spec) {
+		gm := p.fields(g, "spec.roles[]", "instance", "role", "level")
 		if gm == nil {
 			continue
 		}
-		grant := Grant{Instance: p.str(gm, "instance", "spec.grants[]", g), Pos: p.pos(g)}
-		_, hasDB := gm["database"]
-		_, hasRole := gm["role"]
-		switch {
-		case hasDB && hasRole:
-			p.errorf(g, "spec.grants[] names both database and role; use one")
-		case hasRole:
-			grant.Role = p.str(gm, "role", "spec.grants[]", g)
-			if grant.Role != "" && !ValidUpstreamRole(grant.Role) {
-				p.errorf(gm["role"], "spec.grants[].role %q must be letters, digits or '_', not starting with a digit", grant.Role)
-			}
-		default:
-			grant.Database = p.str(gm, "database", "spec.grants[]", g)
+		nr := NamedRole{Instance: p.str(gm, "instance", "spec.roles[]", g), Role: p.str(gm, "role", "spec.roles[]", g), Pos: p.pos(g)}
+		if nr.Role != "" && !ValidUpstreamRole(nr.Role) {
+			p.errorf(gm["role"], "spec.roles[].role %q must be letters, digits or '_', not starting with a digit", nr.Role)
 		}
-		switch lv := p.str(gm, "level", "spec.grants[]", g); lv {
+		switch lv := p.str(gm, "level", "spec.roles[]", g); lv {
 		case "read":
-			grant.Level = Read
+			nr.Level = Read
 		case "write":
-			grant.Level = Write
+			nr.Level = Write
 		case "":
 		default:
-			p.errorf(gm["level"], "spec.grants[].level must be read or write, got %s", lv)
+			p.errorf(gm["level"], "spec.roles[].level must be read or write, got %s", lv)
 		}
-		r.Grants = append(r.Grants, grant)
+		r.Roles = append(r.Roles, nr)
 	}
 	return r
+}
+
+// rows reads spec.rows: [{identifier, actions}], the shape of an authorization_details row.
+func (p *parser) rows(n *yaml.Node) []rar.Row {
+	out := []rar.Row{}
+	if n.Kind != yaml.SequenceNode {
+		p.errorf(n, "spec.rows must be a list")
+		return out
+	}
+	for _, item := range n.Content {
+		rm := p.fields(item, "spec.rows[]", "identifier", "actions")
+		if rm == nil {
+			continue
+		}
+		id := p.str(rm, "identifier", "spec.rows[]", item)
+		a, ok := rm["actions"]
+		if !ok || a.Kind != yaml.SequenceNode {
+			p.errorf(item, "spec.rows[].actions must be a list")
+			continue
+		}
+		var names []string
+		for _, v := range a.Content {
+			names = append(names, v.Value)
+		}
+		row, err := rar.ClickHouse.NewRow(id, names)
+		if err != nil {
+			p.errorf(item, "spec.rows[]: %v", err)
+			continue
+		}
+		out = append(out, row)
+	}
+	if err := rar.Check(out); err != nil {
+		p.errorf(n, "spec.rows: %v", err)
+	}
+	return out
 }
 
 func (p *parser) binding(spec *yaml.Node, name string) *Binding {

@@ -184,7 +184,7 @@ func runLogin(ctx context.Context, f *connect.File, name string, log *slog.Logge
 	if t.AuthorizationDetails == nil {
 		if d, err := e.Discovery(ctx); err == nil {
 			fmt.Fprintf(os.Stderr, "add to environments.%s.token in connect.yaml, then log in again:\n  authorizationDetails: %s\n"+
-				"for write, use actions [write] and add %s to scope.\n", name, chconnect.BuildAuthorizationDetails(d, false), d.Scopes.Write)
+				"for write, use actions [write].\n", name, chconnect.BuildAuthorizationDetails(d, false))
 		}
 	}
 	return c.PrintAccess(ctx, os.Stdout, os.Stderr, []string{name})
