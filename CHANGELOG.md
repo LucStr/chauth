@@ -6,7 +6,8 @@
   login` lost the refresh token and `chauth connect` could never connect over HTTP. `chauth connect`
   now runs the browser login itself at startup for every environment without a usable refresh
   token and keeps the token in memory only, never on disk; it warns once that you will log in
-  again when it restarts. `chauth login` on such a host says to use `chauth connect` directly.
+  again when it restarts. `chauth login` on such a host exits non-zero ("no unlocked keychain: this
+  login can't be kept; run `chauth connect` …") instead of looking successful.
 
 ## v0.3.0
 

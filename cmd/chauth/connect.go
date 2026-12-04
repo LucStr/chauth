@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -86,9 +87,15 @@ func runConnect(ctx context.Context, f *connect.File, native, http string, callb
 	return c.Run(ctx, listeners)
 }
 
+// keychain and browser are swapped by tests.
+var (
+	keychain connect.TokenStore = connect.Keychain{}
+	browser                     = openBrowser
+)
+
 func newConnector(f *connect.File, callbackPort int, log *slog.Logger) (*chconnect.Connector, error) {
 	envs, err := chconnect.BuildEnvs(f, chconnect.Options{
-		Store: connect.Keychain{}, OpenBrowser: openBrowser, CallbackPort: callbackPort, Log: log,
+		Store: keychain, OpenBrowser: browser, CallbackPort: callbackPort, Log: log,
 	})
 	if err != nil {
 		return nil, err
@@ -152,20 +159,27 @@ func loginCmd(args []string, logout bool) error {
 		return fmt.Errorf("environment %s reads its token from a file; there is nothing to %s", name, verb)
 	}
 	if logout {
-		return connect.Keychain{}.Delete(connect.KeychainKey(name, t))
+		return keychain.Delete(connect.KeychainKey(name, t))
 	}
-	log := newLog()
+	return runLogin(context.Background(), f, name, newLog())
+}
+
+// errNoKeychain refuses a login whose refresh token the keychain could not keep: the next command
+// would otherwise find no login, so login must not look successful.
+var errNoKeychain = errors.New("no unlocked keychain: this login can't be kept; run `chauth connect`, it logs in itself and keeps the token in memory")
+
+func runLogin(ctx context.Context, f *connect.File, name string, log *slog.Logger) error {
+	t := f.Environments[name].Token
 	c, err := newConnector(f, callbackPortOf(f), log)
 	if err != nil {
 		return err
 	}
 	e, _ := c.Env(name)
-	ctx := context.Background()
 	if err := e.Tokens.(*connect.Connector).Login(ctx); err != nil {
 		return err
 	}
-	if _, err := (connect.Keychain{}).Get(connect.KeychainKey(name, t)); err != nil {
-		log.Warn("the refresh token did not reach the keychain; use chauth connect directly, it logs in itself", "env", name)
+	if stored, err := keychain.Get(connect.KeychainKey(name, t)); err != nil || stored == "" {
+		return errNoKeychain
 	}
 	if t.AuthorizationDetails == nil {
 		if d, err := e.Discovery(ctx); err == nil {
