@@ -273,7 +273,7 @@ example: [`examples/connect.yaml`](../examples/connect.yaml).
   `serverCA`: a PEM file to trust instead of the system roots (also top-level for every environment).
 - `environments.<env>.token`: `login: browser` with `issuer`, `clientId`, `resource`, `scope`
   and `authorizationDetails`, the list sent as the `authorization_details` parameter of the login
-  (refresh token in the OS keychain under `chauth`), or `file`, `field`, `statusFile` (re-read on
+  (refresh token in the OS keychain under `chauth`; when the keychain fails, or with `CHAUTH_TOKEN_STORE=file`, in a 0600 file under `<user config dir>/chauth/tokens/`), or `file`, `field`, `statusFile` (re-read on
   every connection; [ADR 0004](adr/0004-tokens-from-login-or-file.md)).
   Without `authorizationDetails` the environment's tokens reach read only; `chauth login <env>`
   prints the value to add, one row `{"type": <details_type>, "locations": [<audience>], "identifier":

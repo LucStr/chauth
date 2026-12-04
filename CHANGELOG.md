@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.1
+
+- Fix: on a host without an unlocked keychain (a headless Linux VM without Secret Service), `chauth
+  login` lost the refresh token, so `chauth connect` always said "not logged in". The refresh token
+  now falls back to `<user config dir>/chauth/tokens/<sha256 of the key>` (0600, in a 0700
+  directory) with one warning; `CHAUTH_TOKEN_STORE=file` skips the keychain entirely.
+
 ## v0.3.0
 
 - Breaking: the token's scope no longer decides access ([ADR 0008](docs/adr/0008-details-decide-not-scope.md)).

@@ -88,7 +88,7 @@ func runConnect(ctx context.Context, f *connect.File, native, http string, callb
 
 func newConnector(f *connect.File, callbackPort int, log *slog.Logger) (*chconnect.Connector, error) {
 	envs, err := chconnect.BuildEnvs(f, chconnect.Options{
-		Store: connect.Keychain{}, OpenBrowser: openBrowser, CallbackPort: callbackPort, Log: log,
+		Store: connect.Keychain{Log: log}, OpenBrowser: openBrowser, CallbackPort: callbackPort, Log: log,
 	})
 	if err != nil {
 		return nil, err

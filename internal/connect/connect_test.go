@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zalando/go-keyring"
 )
 
 func jwtExpiring(exp time.Time) string {
@@ -215,5 +217,84 @@ func TestTokenWithoutLogin(t *testing.T) {
 		if !errors.Is(err, tt.wantErr) || opened != 0 || (err == nil) != (tok != "") {
 			t.Errorf("%s: token %q, err %v, browser opened %d times", tt.name, tok, err, opened)
 		}
+	}
+}
+
+type fakeKeyring struct {
+	err   error
+	saved map[string]string
+}
+
+func (f *fakeKeyring) Get(_, user string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	if v, ok := f.saved[user]; ok {
+		return v, nil
+	}
+	return "", keyring.ErrNotFound
+}
+
+func (f *fakeKeyring) Set(_, user, password string) error {
+	if f.err == nil {
+		f.saved[user] = password
+	}
+	return f.err
+}
+
+func (f *fakeKeyring) Delete(_, user string) error {
+	if f.err != nil {
+		return f.err
+	}
+	delete(f.saved, user)
+	return nil
+}
+
+// TestKeychainFallback: a keyring that fails, or CHAUTH_TOKEN_STORE=file, keeps the refresh token
+// in a 0600 file the next Get finds; a working keyring writes no file.
+func TestKeychainFallback(t *testing.T) {
+	locked := errors.New("failed to unlock correct collection '/org/freedesktop/secrets/collection/login'")
+	tests := []struct {
+		name     string
+		ringErr  error
+		env      string
+		wantFile bool
+	}{
+		{"locked keyring falls back to a file", locked, "", true},
+		{"file store skips the keyring", nil, "file", true},
+		{"working keyring", nil, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(TokenStoreEnv, tt.env)
+			ring := &fakeKeyring{err: tt.ringErr, saved: map[string]string{}}
+			k := Keychain{Dir: filepath.Join(t.TempDir(), "tokens"), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ring: ring}
+			if _, err := k.Get("prod"); !errors.Is(err, keyring.ErrNotFound) {
+				t.Fatalf("Get before Set = %v, want ErrNotFound", err)
+			}
+			if err := k.Set("prod", "refresh-1"); err != nil {
+				t.Fatal(err)
+			}
+			if v, err := (Keychain{Dir: k.Dir, ring: ring}).Get("prod"); err != nil || v != "refresh-1" {
+				t.Fatalf("next Get = %q, %v", v, err)
+			}
+			path, _ := k.path("prod")
+			info, err := os.Stat(path)
+			if tt.wantFile != (err == nil) {
+				t.Fatalf("file %s: %v, want present %v", path, err, tt.wantFile)
+			}
+			if tt.wantFile && (info.Mode().Perm() != 0o600 || len(ring.saved) != 0) {
+				t.Fatalf("file mode %v, keyring %v; want 0600 and nothing in the keyring", info.Mode().Perm(), ring.saved)
+			}
+			if dir, _ := os.Stat(k.Dir); tt.wantFile && dir.Mode().Perm() != 0o700 {
+				t.Fatalf("dir mode %v, want 0700", dir.Mode().Perm())
+			}
+			if err := k.Delete("prod"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("file after Delete: %v", err)
+			}
+		})
 	}
 }
