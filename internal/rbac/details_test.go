@@ -35,8 +35,24 @@ func claim(rows ...string) string {
 
 func configRows(t *testing.T, s string) []rar.Row {
 	t.Helper()
-	rows, err := rar.ParseRows(rar.ClickHouse, []byte(s))
-	if err != nil {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.DisallowUnknownFields()
+	var wire []struct {
+		Identifier string   `json:"identifier"`
+		Actions    []string `json:"actions"`
+	}
+	if err := dec.Decode(&wire); err != nil {
+		t.Fatal(err)
+	}
+	rows := []rar.Row{}
+	for _, w := range wire {
+		row, err := rar.ClickHouse.NewRow(w.Identifier, w.Actions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+	if err := rar.Check(rows); err != nil {
 		t.Fatal(err)
 	}
 	return rows
