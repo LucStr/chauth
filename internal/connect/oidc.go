@@ -63,6 +63,9 @@ func discover(ctx context.Context, issuer string) (*discovery, error) {
 func (c *Connector) login(ctx context.Context, d *discovery) (*tokenResponse, error) {
 	loginMu.Lock()
 	defer loginMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	verifier := randomString(32)
 	challenge := sha256.Sum256([]byte(verifier))
 	state := randomString(16)
