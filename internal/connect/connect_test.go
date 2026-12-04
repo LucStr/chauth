@@ -216,4 +216,16 @@ func TestTokenWithoutLogin(t *testing.T) {
 			t.Errorf("%s: token %q, err %v, browser opened %d times", tt.name, tok, err, opened)
 		}
 	}
+	opened := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	c := New(Options{Issuer: issuer.URL, ClientID: "cli", CallbackPort: 0, Store: memStore{}, StoreKey: "k",
+		OpenBrowser: func(string) error { close(opened); return nil }}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	done := make(chan struct{})
+	go func() { _, _ = c.Token(ctx); close(done) }()
+	<-opened
+	if _, err := c.TokenWithoutLogin(context.Background()); !errors.Is(err, ErrLoginInProgress) {
+		t.Errorf("during a browser login: err %v, want ErrLoginInProgress", err)
+	}
+	cancel()
+	<-done
 }

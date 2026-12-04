@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -74,6 +75,8 @@ type Connector struct {
 	// refreshed is the latest refresh token; without a working Store it is the only copy.
 	refreshed   string
 	storeWarned bool
+	// loggingIn is read without mu: a browser login holds mu for minutes, TokenWithoutLogin must not wait.
+	loggingIn atomic.Bool
 }
 
 // accessMargin is how long a cached access token must still be valid; serve checks it only at connect.
@@ -97,11 +100,17 @@ func (c *Connector) Login(ctx context.Context) error {
 // ErrLoginRequired is returned by TokenWithoutLogin when only a browser login could give a token.
 var ErrLoginRequired = errors.New("browser login required")
 
+// ErrLoginInProgress is returned by TokenWithoutLogin while a browser login is running.
+var ErrLoginInProgress = errors.New("browser login in progress")
+
 // Token returns a database token valid for at least accessMargin, refreshing or logging in as needed.
 func (c *Connector) Token(ctx context.Context) (string, error) { return c.token(ctx, true) }
 
 // TokenWithoutLogin is Token without the browser login: it uses the cached or refreshed token only.
 func (c *Connector) TokenWithoutLogin(ctx context.Context) (string, error) {
+	if c.loggingIn.Load() {
+		return "", ErrLoginInProgress
+	}
 	return c.token(ctx, false)
 }
 
@@ -134,7 +143,10 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 		if !interactive {
 			return "", ErrLoginRequired
 		}
-		if tok, err = c.login(ctx, c.disc); err != nil {
+		c.loggingIn.Store(true)
+		tok, err = c.login(ctx, c.disc)
+		c.loggingIn.Store(false)
+		if err != nil {
 			return "", err
 		}
 	}

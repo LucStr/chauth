@@ -285,7 +285,8 @@ example: [`examples/connect.yaml`](../examples/connect.yaml).
 - The browser login runs on `chauth login <env>`, in the background once `chauth connect` is serving
   for every environment without a usable refresh token, and on a native connection that finds none;
   the HTTP port never starts one and answers 401 "not logged in to <env>; run chauth login <env>, or
-  without a working keychain restart chauth connect". Without a working keychain the refresh token
+  without a working keychain restart chauth connect", or at once with "logging in to <env> in the
+  browser" while a login runs. Without a working keychain the refresh token
   lives in `chauth connect`'s memory only, never on disk. The HTTP port
   refuses requests from web pages ([ADR 0004](adr/0004-tokens-from-login-or-file.md)).
 - `callbackPort` (default `8250`): loopback port of the browser login redirect; `0` picks a free one.

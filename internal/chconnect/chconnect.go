@@ -221,6 +221,9 @@ func (c *Connector) LogInMissing(ctx context.Context) {
 			continue
 		}
 		_, err := src.TokenWithoutLogin(ctx)
+		if errors.Is(err, connect.ErrLoginInProgress) {
+			continue
+		}
 		if errors.Is(err, connect.ErrLoginRequired) {
 			c.log.Info("not logged in; logging in", "env", name)
 			_, err = src.Token(ctx)
