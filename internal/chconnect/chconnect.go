@@ -200,9 +200,32 @@ func (c *Connector) route(target, env string) (*Env, string, error) {
 	return c.envs[name], rest, nil
 }
 
-// Run listens on every listener and serves until ctx ends or a listener fails; open native
-// connections are waited for, open HTTP requests get 5 s.
+// LogInMissing runs the browser login for every environment without a usable refresh token, so
+// HTTP requests, which never open a browser, work on a machine whose keychain keeps nothing.
+func (c *Connector) LogInMissing(ctx context.Context) {
+	for _, name := range c.names {
+		src, ok := c.envs[name].Tokens.(interface {
+			Token(context.Context) (string, error)
+			TokenWithoutLogin(context.Context) (string, error)
+		})
+		if !ok {
+			continue
+		}
+		_, err := src.TokenWithoutLogin(ctx)
+		if errors.Is(err, connect.ErrLoginRequired) {
+			c.log.Info("not logged in; logging in before serving", "env", name)
+			_, err = src.Token(ctx)
+		}
+		if err != nil {
+			c.log.Warn("could not get a token; connections will try again", "env", name, "error", err)
+		}
+	}
+}
+
+// Run logs in where needed, then listens on every listener and serves until ctx ends or a listener
+// fails; open native connections are waited for, open HTTP requests get 5 s.
 func (c *Connector) Run(ctx context.Context, listeners []Listener) error {
+	c.LogInMissing(ctx)
 	type server struct {
 		ln     net.Listener
 		native bool

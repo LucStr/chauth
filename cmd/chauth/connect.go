@@ -164,6 +164,9 @@ func loginCmd(args []string, logout bool) error {
 	if err := e.Tokens.(*connect.Connector).Login(ctx); err != nil {
 		return err
 	}
+	if _, err := (connect.Keychain{}).Get(connect.KeychainKey(name, t)); err != nil {
+		log.Warn("the refresh token did not reach the keychain; use chauth connect directly, it logs in itself", "env", name)
+	}
 	if t.AuthorizationDetails == nil {
 		if d, err := e.Discovery(ctx); err == nil {
 			fmt.Fprintf(os.Stderr, "add to environments.%s.token in connect.yaml, then log in again:\n  authorizationDetails: %s\n"+

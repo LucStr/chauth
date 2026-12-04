@@ -65,7 +65,9 @@ type Connector struct {
 	disc      *discovery
 	access    string
 	accessExp time.Time
-	refreshed string
+	// refreshed is the latest refresh token; without a working Store it is the only copy.
+	refreshed   string
+	storeWarned bool
 }
 
 // accessMargin is how long a cached access token must still be valid; serve checks it only at connect.
@@ -135,8 +137,9 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 	c.accessExp = accessExpiry(tok, time.Now())
 	if tok.RefreshToken != "" {
 		c.refreshed = tok.RefreshToken
-		if err := c.opts.Store.Set(c.opts.StoreKey, tok.RefreshToken); err != nil {
-			c.log.Warn("could not save the refresh token; you will log in again next run", "error", err)
+		if err := c.opts.Store.Set(c.opts.StoreKey, tok.RefreshToken); err != nil && !c.storeWarned {
+			c.storeWarned = true
+			c.log.Warn("no unlocked keychain; token kept in memory only, you will log in again when chauth connect restarts", "error", err)
 		}
 	}
 	return c.access, nil
