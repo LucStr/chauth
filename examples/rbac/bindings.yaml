@@ -12,6 +12,6 @@ kind: ChRoleBinding
 metadata:
   name: alice-core-write
 spec:
-  roleRef: {kind: ChRole, name: main.core.write}
+  roleRef: {kind: ChRole, name: core.write}
   subjects:
     - {kind: User, name: alice@example.com}

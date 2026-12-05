@@ -12,28 +12,24 @@ _Avoid_: clickhouse proxy, ch-gate, gateway
 A short-lived OIDC access token for chauth's audience that proves who the holder is (user and groups) and may carry authorization details; it lists no grants.
 _Avoid_: JWT, credential
 
-**Database scope**:
-The OAuth scope `clickhouse:read` or `clickhouse:write` a connector asks the issuer for, so it issues a token for chauth's audience; it never decides access, authorization details do.
-_Avoid_: agent ceiling, agent limit
-
-**Database grant**:
-A `ChRole` grant `{instance, database, level}` that gives read or write on one database, or on every database of an instance with `database: "*"`.
-_Avoid_: permission, access right, ACL
+**Row**:
+One RFC 9396 authorization_details row, `{identifier, actions}`: `*`, `<db>/*` or `<db>/<table>` with any of read, append, modify, remove. `ChRole.spec.rows` and the token use the same shape; the most specific row wins inside one level.
+_Avoid_: grant, consent row, run row, verb
 
 **Named-role grant**:
-A `ChRole` grant `{instance, role, level}` that gives one upstream role from the instance's allowlist, instead of a database.
+A `ChRole.spec.roles` entry `{instance, role, level}` that gives one upstream role from the instance's allowlist, only to a token whose rows grant that level on every table.
 _Avoid_: custom role, direct grant
 
 **Built-in role**:
-A `ChRole` chauth provides without YAML: `<instance>.<db>.read|write` for every configured database. There is no admin or reader role.
+A `ChRole` chauth provides without YAML: `<db>.read|write` for every configured database, the row `<db>/*` at read or write. There is no admin or reader role.
 _Avoid_: default role, system role
 
 **Authorization details**:
-The token's `authorization_details` rows that narrow what its bindings give: consent rows per database (read or write) and run rows naming tables and verbs. A token without them reaches at most read.
+The token's `authorization_details` rows that narrow what its bindings give, table by table. A token without them is `{*: read}`; `[]` reaches nothing.
 _Avoid_: token grants, permissions claim
 
 **Table grant**:
-One verb (select, insert, update, delete) on one table, granted to a temp user directly from a run row; never DDL.
+One privilege (select, insert, update, delete) on one table, granted to a temp user directly where its rows give a table more than the database's template role; never DDL.
 _Avoid_: table role
 
 **Role binding**:
@@ -45,7 +41,7 @@ A ClickHouse role defined outside chauth (`chauth_<db>_read|write` from `roleTem
 _Avoid_: db role, group role
 
 **Read-only database**:
-A database in `instances[].readOnlyDatabases`; every grant on it, write included, gives only its read role.
+A database in `instances[].readOnlyDatabases`; every row on it, write included, gives at most read.
 _Avoid_: system database (it need not be `system`)
 
 **Temp user**:

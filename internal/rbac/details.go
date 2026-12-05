@@ -1,18 +1,29 @@
 package rbac
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
-	"github.com/LucStr/chauth/internal/token"
+	"github.com/LucStr/pgauth/pkg/rar"
 )
 
-// Access is what one token reaches on one database. Tables nil means the whole database at Level;
-// otherwise only those tables and verbs, and Level is read or write after the strongest verb.
+// Access is what one token reaches on one database: Level through the database's template role,
+// plus Tables granted directly beyond it.
 type Access struct {
 	Level  Level
 	Tables []TableGrant
+}
+
+// Empty reports whether a reaches nothing.
+func (a Access) Empty() bool { return a.Level == None && len(a.Tables) == 0 }
+
+// Max is the highest level a reaches, through its role or any table verb.
+func (a Access) Max() Level {
+	level := a.Level
+	for _, t := range a.Tables {
+		level = max(level, VerbLevel(t.Verb))
+	}
+	return level
 }
 
 // TableGrant is one verb (select, insert, update, delete) on one table.
@@ -20,10 +31,10 @@ type TableGrant struct {
 	Database, Table, Verb string
 }
 
+var verbPrivileges = map[string]string{"select": "SELECT", "insert": "INSERT", "update": "ALTER UPDATE", "delete": "ALTER DELETE"}
+
 // Privilege is the ClickHouse privilege of g's verb.
-func (g TableGrant) Privilege() string {
-	return map[string]string{"select": "SELECT", "insert": "INSERT", "update": "ALTER UPDATE", "delete": "ALTER DELETE"}[g.Verb]
-}
+func (g TableGrant) Privilege() string { return verbPrivileges[g.Verb] }
 
 // VerbLevel is the level a table verb needs: read for select, write for the rest.
 func VerbLevel(verb string) Level {
@@ -33,99 +44,47 @@ func VerbLevel(verb string) Level {
 	return Write
 }
 
-func actionsLevel(actions []string) Level {
-	if slices.Contains(actions, "write") {
-		return Write
-	}
-	if slices.Contains(actions, "read") {
-		return Read
-	}
-	return None
-}
-
-// TokenCap is the most a token's bindings may give: read without the authorization_details claim,
-// else write, which the rows then narrow.
-func TokenCap(details []token.Detail) Level {
-	if details == nil {
-		return Read
-	}
-	return Write
-}
-
-// Effective narrows granted by the token's authorization_details on db; nil details is a token
-// without the claim. The consent rows for db win over "*" ones and cap the level;
-// table rows for db then limit it to their tables, each verb within that level.
-func Effective(granted Level, details []token.Detail, db string) (Access, error) {
-	level := min(granted, TokenCap(details))
-	if details == nil || level == None {
-		return Access{Level: level}, nil
-	}
-	consent, exact, star := None, false, false
-	for _, d := range details {
-		if len(d.Actions) > 0 && d.Identifier == db {
-			consent, exact = max(consent, actionsLevel(d.Actions)), true
-		}
-	}
-	for _, d := range details {
-		if len(d.Actions) > 0 && d.Identifier == "*" && !exact {
-			consent, star = max(consent, actionsLevel(d.Actions)), true
-		}
-	}
-	var tables []TableGrant
-	for _, d := range details {
-		if d.Identifier != db {
+// Effective intersects levels (bindings, the read-only cap, the token) on db and maps the result
+// to a template-role level and direct table grants.
+func Effective(levels [][]rar.Row, db string) Access {
+	var out Access
+	for _, g := range rar.Compile(rar.ClickHouse, rar.Resolve(levels...).Database(db)) {
+		if g.Identifier == db+"/*" {
+			out.Level = Read
+			if g.Actions == rar.Write {
+				out.Level = Write
+			}
 			continue
 		}
-		for _, t := range d.Tables {
-			for _, v := range t.Verbs {
-				tables = append(tables, TableGrant{Database: db, Table: t.Name, Verb: v})
+		_, table, _ := strings.Cut(g.Identifier, "/")
+		for _, p := range g.Privileges {
+			for verb, priv := range verbPrivileges {
+				if priv == p {
+					out.Tables = append(out.Tables, TableGrant{db, table, verb})
+				}
 			}
 		}
 	}
-	switch {
-	case exact || star:
-		level = min(level, consent)
-	case tables == nil:
-		return Access{}, fmt.Errorf("authorization_details name no row for database %s", db)
-	}
-	if tables == nil {
-		return Access{Level: level}, nil
-	}
-	slices.SortFunc(tables, func(a, b TableGrant) int {
-		return strings.Compare(a.Table+"\x00"+a.Verb, b.Table+"\x00"+b.Verb)
-	})
-	out := Access{Tables: []TableGrant{}}
-	for _, t := range slices.Compact(tables) {
-		if lv := VerbLevel(t.Verb); lv <= level {
-			out.Tables = append(out.Tables, t)
-			out.Level = max(out.Level, lv)
-		}
-	}
-	if len(out.Tables) == 0 {
-		return Access{}, fmt.Errorf("authorization_details declare only table verbs beyond %s on database %s", level, db)
-	}
-	return out, nil
+	return out
 }
 
-// RoleCap is the cap of named-role grants: read without the claim; else the lowest consent row
-// when a "*" row exists, and none without one or once any row names tables, since a named role may
-// reach any database, a narrowed one included.
-func RoleCap(details []token.Detail) Level {
-	if details == nil {
-		return Read
+// ReadOnlyCap is a level that keeps everything but write on the read-only databases dbs.
+func ReadOnlyCap(dbs []string) []rar.Row {
+	out := []rar.Row{{Identifier: "*", Actions: rar.Write}}
+	for _, db := range dbs {
+		out = append(out, rar.Row{Identifier: db + "/*", Actions: rar.Read})
 	}
-	lv, star := Write, false
-	for _, d := range details {
-		if len(d.Tables) > 0 {
-			return None
-		}
-		lv = min(lv, actionsLevel(d.Actions))
-		star = star || d.Identifier == "*"
+	return out
+}
+
+// RoleAllowed reports whether token lets a named role at level through: a named role may reach any
+// table, so the token must grant that level on every table, a fresh one included.
+func RoleAllowed(token []rar.Row, level Level) bool {
+	actions := rar.Read
+	if level == Write {
+		actions = rar.Write
 	}
-	if !star {
-		return None
-	}
-	return lv
+	return rar.Covers(token, []rar.Row{{Identifier: "*", Actions: actions}}) == nil
 }
 
 // RoleGrant is one row of system.grants for an upstream role; empty Database or Table mean any.

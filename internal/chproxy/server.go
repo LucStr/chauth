@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 	"github.com/LucStr/chauth/internal/chusers"
 	"github.com/LucStr/chauth/internal/rbac"
 	"github.com/LucStr/chauth/internal/token"
+	"github.com/LucStr/pgauth/pkg/rar"
 )
 
 type Server struct {
@@ -58,8 +60,7 @@ type instance struct {
 	selfTest   func(context.Context) error
 	readGrants func(context.Context) error
 	// upstream holds the template roles' own grants and the row-policy databases, read after each
-	// passing self-test; run rows
-	// keep only the verbs the binding's role holds.
+	// passing self-test; direct table grants keep only the verbs the template role holds.
 	upstream  atomic.Pointer[rbac.Upstream]
 	httpURL   *url.URL
 	transport *http.Transport
@@ -300,7 +301,7 @@ type Decision struct {
 	Level rbac.Level
 	// Roles are the upstream roles of the temp user, sorted.
 	Roles []string
-	// Tables are the temp user's direct table privileges, from the token's run intent.
+	// Tables are the temp user's direct table privileges, beyond the template roles.
 	Tables   []rbac.TableGrant
 	Bindings []string
 }
@@ -313,7 +314,7 @@ func (d Decision) key() chusers.Key {
 	return k
 }
 
-// maxAge is how long a connection may last: limit, and for run intent no longer than the token.
+// maxAge is how long a connection may last: limit, and with direct table grants no longer than the token.
 func (d Decision) maxAge(limit time.Duration) time.Duration {
 	if len(d.Tables) > 0 && !d.Claims.Expiry.IsZero() {
 		return max(0, min(limit, time.Until(d.Claims.Expiry)))
@@ -349,7 +350,7 @@ func (s *Server) decide(ctx context.Context, raw, target string, a *attempt) (*i
 	}
 	who := rbac.Who{User: claims.Username, Groups: claims.Groups, FoldUser: s.cfg.OIDC.FoldUsername()}
 	r := reachOf(policy, who, cfgIn, claims.Details, in.grants())
-	d.Roles, d.Bindings, d.Level, d.Tables = cfgIn.UpstreamRoles(r.Granted), r.Bindings, r.level, r.tables
+	d.Roles, d.Bindings, d.Level, d.Tables = cfgIn.UpstreamRoles(r.Databases, r.Roles), r.Bindings, r.level, r.tables
 	a.bindings, a.roles, a.level, a.tables = d.Bindings, d.Roles, d.Level.String(), tableNames(d.Tables)
 	if db != chconfig.DefaultDatabase && r.Databases[db] == rbac.None && !slices.Contains(cfgIn.Databases, db) {
 		return nil, d, &failure{kind: badTarget, msg: fmt.Sprintf("chauth: serves no database %s/%s", cfgIn.Name, db)}
@@ -364,52 +365,67 @@ func (s *Server) decide(ctx context.Context, raw, target string, a *attempt) (*i
 	return in, d, nil
 }
 
-// reach is what one token gets on one instance: the bindings capped by readOnlyDatabases and
-// narrowed by the token's authorization_details, at most read without them. Databases reached only through tables are not in Databases.
+// reach is what one token gets on one instance: bindings ∩ readOnlyDatabases cap ∩ the token's
+// rows. Databases reached only through tables are not in Databases.
 type reach struct {
-	rbac.Granted
-	tables []rbac.TableGrant
-	level  rbac.Level
-	// denied holds, per database the bindings gave, why authorization_details took it away.
+	// Databases hold each database's template-role level above None.
+	Databases map[string]rbac.Level
+	// Roles are the named upstream roles the token lets through, sorted.
+	Roles    []string
+	Bindings []string
+	tables   []rbac.TableGrant
+	level    rbac.Level
+	// denied holds, per database the bindings gave, why the token or upstream took it away.
 	denied map[string]string
 }
 
 // grants are in's upstream grants and row policies, nil before the first read.
 func (in *instance) grants() *rbac.Upstream { return in.upstream.Load() }
 
-func reachOf(p *rbac.Policy, who rbac.Who, in chconfig.Instance, details []token.Detail, upstream *rbac.Upstream) reach {
-	// Bindings stay as the rules gave them, before authorization_details removed any database.
-	r := reach{Granted: grants(p, who, in, rbac.TokenCap(details)), denied: map[string]string{}}
-	roleCap := rbac.RoleCap(details)
-	if details != nil {
-		r.Roles = p.Grants(who, in.Name, roleCap).Roles
-		for db, lv := range r.Databases {
-			acc, err := rbac.Effective(lv, details, db)
-			switch {
-			case err != nil:
-				r.denied[db] = err.Error()
-				delete(r.Databases, db)
-			case acc.Tables != nil:
-				role := in.RoleFor(db, lv)
-				held := slices.DeleteFunc(acc.Tables, func(t rbac.TableGrant) bool { return !upstream.Holds(role, t) })
-				if len(held) == 0 {
-					r.denied[db] = fmt.Sprintf("role %s holds none of the declared table verbs, or the database has a row policy", role)
-				}
-				r.tables = append(r.tables, held...)
-				delete(r.Databases, db)
-			case acc.Level == rbac.None:
-				delete(r.Databases, db)
-			default:
-				r.Databases[db] = acc.Level
-			}
+func reachOf(p *rbac.Policy, who rbac.Who, in chconfig.Instance, details []rar.Row, upstream *rbac.Upstream) reach {
+	g := p.Grants(who, in.Name)
+	r := reach{Databases: map[string]rbac.Level{}, Bindings: g.Bindings, denied: map[string]string{}}
+	bound := [][]rar.Row{g.Rows, rbac.ReadOnlyCap(in.ReadOnlyDatabases)}
+	for _, db := range in.Databases {
+		if rar.Resolve(bound...).Database(db).Empty() {
+			continue
 		}
-		slices.SortFunc(r.tables, func(a, b rbac.TableGrant) int { return strings.Compare(tableName(a), tableName(b)) })
+		acc := rbac.Effective(append(slices.Clone(bound), details), db)
+		if acc.Empty() {
+			r.denied[db] = "the token's authorization details leave nothing on it"
+			continue
+		}
+		if acc.Level > rbac.None {
+			r.Databases[db] = acc.Level
+		}
+		held := slices.DeleteFunc(acc.Tables, func(t rbac.TableGrant) bool {
+			return !upstream.Holds(in.RoleFor(db, boundLevel(bound, t)), t)
+		})
+		if acc.Level == rbac.None && len(held) == 0 {
+			r.denied[db] = "the template role holds none of the token's table verbs, or the database has a row policy"
+		}
+		r.tables = append(r.tables, held...)
+		r.level = max(r.level, rbac.Access{Level: acc.Level, Tables: held}.Max())
 	}
-	r.level = level(p, who, in.Name, roleCap, r.Granted)
-	for _, t := range r.tables {
-		r.level = max(r.level, rbac.VerbLevel(t.Verb))
+	slices.SortFunc(r.tables, func(a, b rbac.TableGrant) int { return strings.Compare(tableName(a), tableName(b)) })
+	for _, nr := range g.Roles {
+		if rbac.RoleAllowed(details, nr.Level) {
+			r.Roles = append(r.Roles, nr.Role)
+			r.level = max(r.level, nr.Level)
+		}
 	}
+	sort.Strings(r.Roles)
+	r.Roles = slices.Compact(r.Roles)
 	return r
+}
+
+// boundLevel is the template role whose own grants bound a direct grant of t: write when the
+// bindings give t's table more than read.
+func boundLevel(bound [][]rar.Row, t rbac.TableGrant) rbac.Level {
+	if rar.Resolve(bound...).Eff(t.Database+"/"+t.Table)&^rar.Read != 0 {
+		return rbac.Write
+	}
+	return rbac.Read
 }
 
 // reaches reports whether the token gets anything on db, the whole database or some of its tables.
@@ -425,37 +441,6 @@ func tableNames(ts []rbac.TableGrant) []string {
 		out[i] = tableName(t)
 	}
 	return out
-}
-
-// grants is what who reaches on in under tokenCap, with every read-only database at most read.
-func grants(p *rbac.Policy, who rbac.Who, in chconfig.Instance, tokenCap rbac.Level) rbac.Granted {
-	g := p.Grants(who, in.Name, tokenCap)
-	for db, lv := range g.Databases {
-		g.Databases[db] = in.Cap(db, lv)
-	}
-	return g
-}
-
-// level is write when a database or a named role is reached at write; a named role counts as write
-// when only a write role cap reaches it.
-func level(p *rbac.Policy, who rbac.Who, instance string, roleCap rbac.Level, g rbac.Granted) rbac.Level {
-	lv := rbac.None
-	for _, l := range g.Databases {
-		lv = max(lv, l)
-	}
-	if len(g.Roles) == 0 {
-		return lv
-	}
-	lv = max(lv, rbac.Read)
-	if roleCap == rbac.Write {
-		atRead := p.Grants(who, instance, rbac.Read).Roles
-		for _, r := range g.Roles {
-			if !slices.Contains(atRead, r) {
-				return rbac.Write
-			}
-		}
-	}
-	return lv
 }
 
 // denial is the one-line reason a holder without a binding is refused, with where to ask for access.

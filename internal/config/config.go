@@ -9,12 +9,8 @@ import (
 	"time"
 )
 
-// Scopes and the authorization_details type chauth uses when oidc leaves them unset.
-const (
-	DefaultReadScope   = "clickhouse:read"
-	DefaultWriteScope  = "clickhouse:write"
-	DefaultDetailsType = "clickhouse"
-)
+// DefaultDetailsType is the authorization_details type chauth reads when oidc leaves it unset.
+const DefaultDetailsType = "clickhouse"
 
 type TLS struct {
 	CertFile string `json:"certFile"`
@@ -36,20 +32,14 @@ type OIDC struct {
 	GroupsClaim             string `json:"groupsClaim"`
 	// GroupsPrefix is prepended to every group from the token before bindings are matched.
 	GroupsPrefix string `json:"groupsPrefix"`
-	Scopes       Scopes `json:"scopes"`
 	// DetailsType is the authorization_details row type chauth reads; rows of other types are skipped.
 	DetailsType   string `json:"detailsType"`
 	ClientIDClaim string `json:"clientIdClaim"`
 	// AllowedClients are the clients whose tokens are accepted; serve's config requires at least one.
 	AllowedClients []string `json:"allowedClients"`
-	// RequireDetailsClients are clients whose tokens must carry authorization_details.
+	// RequireDetailsClients are clients whose tokens must carry authorization_details; others' tokens
+	// without the claim reach read at most.
 	RequireDetailsClients []string `json:"requireDetailsClients"`
-}
-
-// Scopes are what a connector asks the issuer for; they never decide access, authorization_details do.
-type Scopes struct {
-	Read  string `json:"read"`
-	Write string `json:"write"`
 }
 
 type Credentials struct {
@@ -82,12 +72,6 @@ func (o *OIDC) ApplyDefaults() {
 	}
 	if o.GroupsClaim == "" {
 		o.GroupsClaim = "groups"
-	}
-	if o.Scopes.Read == "" {
-		o.Scopes.Read = DefaultReadScope
-	}
-	if o.Scopes.Write == "" {
-		o.Scopes.Write = DefaultWriteScope
 	}
 	if o.DetailsType == "" {
 		o.DetailsType = DefaultDetailsType

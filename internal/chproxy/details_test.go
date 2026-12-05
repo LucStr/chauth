@@ -14,8 +14,8 @@ import (
 	"github.com/LucStr/chauth/internal/chwire"
 )
 
-// TestAuthorizationDetails: consent rows narrow whole databases, run rows narrow to declared tables
-// and verbs, and ClickHouse itself refuses everything else with ACCESS_DENIED.
+// TestAuthorizationDetails: database rows narrow whole databases, table rows narrow to those tables
+// and actions, and ClickHouse itself refuses everything else with ACCESS_DENIED.
 func TestAuthorizationDetails(t *testing.T) {
 	setup := []string{"CREATE ROLE IF NOT EXISTS chauth_core_insert", "GRANT INSERT ON core.* TO chauth_core_insert",
 		"GRANT chauth_core_insert TO chauth_admin WITH ADMIN OPTION"}
@@ -47,20 +47,16 @@ func TestAuthorizationDetails(t *testing.T) {
 			mustRoot(t, stmt)
 		}
 	})
-	insertRole := chRole("ins", "{instance: main, role: chauth_core_insert, level: write}") + binding("ins", "ins", user(chtest.User))
-	h := start(t, chRole("everything", `{instance: main, database: "*", level: write}`)+binding("everything", "everything", user(chtest.User))+queryLog+insertRole,
+	insertRole := namedRole("ins", "chauth_core_insert", "write") + binding("ins", "ins", user(chtest.User))
+	h := start(t, chRole("everything", `{identifier: "*", actions: [write]}`)+binding("everything", "everything", user(chtest.User))+queryLog+insertRole,
 		func(c *chconfig.Config) {
 			c.OIDC.RequireDetailsClients = []string{chtest.Client}
 			c.Instances[0].Roles = append(c.Instances[0].Roles, "chauth_core_insert")
 			c.Instances[0].Databases = append(c.Instances[0].Databases, "rev", "pol", "glob_x", "blind", "ro")
 			c.Instances[0].ReadOnlyDatabases = append(c.Instances[0].ReadOnlyDatabases, "ro")
 		})
-	row := func(id string, kv ...any) map[string]any {
-		m := map[string]any{"type": "clickhouse", "locations": []string{chtest.Audience}, "identifier": id}
-		for i := 0; i < len(kv); i += 2 {
-			m[kv[i].(string)] = kv[i+1]
-		}
-		return m
+	row := func(id string, actions ...string) map[string]any {
+		return map[string]any{"type": "clickhouse", "locations": []string{chtest.Audience}, "identifier": id, "actions": append([]string{}, actions...)}
 	}
 	tok := func(details ...map[string]any) string {
 		c := chtest.Claims{}
@@ -69,24 +65,16 @@ func TestAuthorizationDetails(t *testing.T) {
 		}
 		return shared.Issuer.Token(c)
 	}
-	run := tok(row("core", "tables", []any{
-		map[string]any{"name": "items", "verbs": []string{"insert", "select", "delete"}},
-	}))
-	consent := tok(row("*", "actions", []string{"read"}), row("core", "actions", []string{"write"}))
-	starWrite := tok(row("*", "actions", []string{"write"}), row("core", "actions", []string{"read"}))
-	sysRun := tok(row("system", "tables", []any{
-		map[string]any{"name": "parts", "verbs": []string{"select", "insert"}},
-		map[string]any{"name": "query_log", "verbs": []string{"select"}},
-	}))
-	secretRun := func(db string) string {
-		return tok(row(db, "tables", []any{map[string]any{"name": "secret", "verbs": []string{"select", "insert"}}}))
-	}
-	none := shared.Issuer.Token(chtest.Claims{Scope: "clickhouse:write", Client: chtest.CLIClient})
+	run := tok(row("core/items", "append", "remove"))
+	consent := tok(row("*", "read"), row("core/*", "write"))
+	starWrite := tok(row("*", "write"), row("core/*", "read"))
+	sysRun := tok(row("system/parts", "read", "append"), row("system/query_log", "read"))
+	secretRun := func(db string) string { return tok(row(db+"/secret", "read", "append")) }
+	none := shared.Issuer.Token(chtest.Claims{Client: chtest.CLIClient})
 	agentWithout := tok()
-	roRun := tok(row("ro", "tables", []any{
-		map[string]any{"name": "secret", "verbs": []string{"select", "insert"}},
-		map[string]any{"name": "other", "verbs": []string{"select"}},
-	}))
+	empty := shared.Issuer.Token(chtest.Claims{Details: []any{}})
+	oldShape := tok(row("core", "write"))
+	roRun := tok(row("ro/secret", "read", "append"), row("ro/other", "read"))
 	null := shared.Issuer.Token(chtest.Claims{Details: json.RawMessage("null")})
 	denied := int32(chwire.CodeAccessDenied)
 	tests := []struct {
@@ -123,8 +111,12 @@ func TestAuthorizationDetails(t *testing.T) {
 		{"no claim: row policy applies", none, "pol", "SELECT count() FROM pol.secret HAVING count() = 1", 0},
 		{"required client without the claim", agentWithout, "otel", "SELECT 1", denied},
 		{"no claim: reads", none, "otel", "SELECT count() FROM otel.spans", 0},
-		{"no claim caps at read, write scope or not", none, "otel", "INSERT INTO otel.spans VALUES (42)", denied},
+		{"no claim caps at read", none, "otel", "INSERT INTO otel.spans VALUES (42)", denied},
+		{"no claim: named read role", none, "core", "SELECT count() FROM system.query_log", 0},
 		{"null claim refused", null, "otel", "SELECT 1", denied},
+		{"empty claim refused", empty, "otel", "SELECT 1", denied},
+		{"empty claim: no named role", empty, "", "SELECT count() FROM system.query_log", denied},
+		{"old row shape refused", oldShape, "core", "SELECT 1", denied},
 	}
 	ctx := context.Background()
 	for _, tt := range tests {
@@ -151,7 +143,7 @@ func TestAuthorizationDetails(t *testing.T) {
 
 	t.Run("run token ends the connection at its expiry", func(t *testing.T) {
 		short := shared.Issuer.Token(chtest.Claims{TTL: 2 * time.Second,
-			Details: []any{row("core", "tables", []any{map[string]any{"name": "items", "verbs": []string{"select"}}})}})
+			Details: []any{row("core/items", "read")}})
 		c, err := h.nativeOpen(ctx, "core", short, nil)
 		if err != nil {
 			t.Fatal(err)
