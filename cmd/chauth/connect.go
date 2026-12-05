@@ -86,9 +86,19 @@ func runConnect(ctx context.Context, f *connect.File, native, http string, callb
 	return c.Run(ctx, listeners)
 }
 
+// keychain and browser are swapped by tests.
+var (
+	keychain connect.TokenStore = connect.Keychain{}
+	browser                     = openBrowser
+)
+
 func newConnector(f *connect.File, callbackPort int, log *slog.Logger) (*chconnect.Connector, error) {
+	return newConnectorWarning(f, callbackPort, log, "")
+}
+
+func newConnectorWarning(f *connect.File, callbackPort int, log *slog.Logger, memoryOnly string) (*chconnect.Connector, error) {
 	envs, err := chconnect.BuildEnvs(f, chconnect.Options{
-		Store: connect.Keychain{}, OpenBrowser: openBrowser, CallbackPort: callbackPort, Log: log,
+		Store: keychain, OpenBrowser: browser, CallbackPort: callbackPort, Log: log, MemoryOnlyWarning: memoryOnly,
 	})
 	if err != nil {
 		return nil, err
@@ -122,7 +132,7 @@ func lsCmd(args []string) error {
 }
 
 func runLs(ctx context.Context, f *connect.File, names []string, log *slog.Logger) error {
-	c, err := newConnector(f, callbackPortOf(f), log)
+	c, err := newConnectorWarning(f, callbackPortOf(f), log, shortLivedMemoryOnly)
 	if err != nil {
 		return err
 	}
@@ -152,15 +162,22 @@ func loginCmd(args []string, logout bool) error {
 		return fmt.Errorf("environment %s reads its token from a file; there is nothing to %s", name, verb)
 	}
 	if logout {
-		return connect.Keychain{}.Delete(connect.KeychainKey(name, t))
+		return keychain.Delete(connect.KeychainKey(name, t))
 	}
-	log := newLog()
-	c, err := newConnector(f, callbackPortOf(f), log)
+	return runLogin(context.Background(), f, name, newLog())
+}
+
+// shortLivedMemoryOnly is the warning of a command that exits soon when the keychain keeps nothing:
+// connect then logs in itself.
+const shortLivedMemoryOnly = "no unlocked keychain; token kept in memory only and lost when this command exits; `chauth connect` logs in itself"
+
+func runLogin(ctx context.Context, f *connect.File, name string, log *slog.Logger) error {
+	t := f.Environments[name].Token
+	c, err := newConnectorWarning(f, callbackPortOf(f), log, shortLivedMemoryOnly)
 	if err != nil {
 		return err
 	}
 	e, _ := c.Env(name)
-	ctx := context.Background()
 	if err := e.Tokens.(*connect.Connector).Login(ctx); err != nil {
 		return err
 	}

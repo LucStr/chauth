@@ -273,7 +273,7 @@ example: [`examples/connect.yaml`](../examples/connect.yaml).
   `serverCA`: a PEM file to trust instead of the system roots (also top-level for every environment).
 - `environments.<env>.token`: `login: browser` with `issuer`, `clientId`, `resource`, `scope`
   and `authorizationDetails`, the list sent as the `authorization_details` parameter of the login
-  (refresh token in the OS keychain under `chauth`), or `file`, `field`, `statusFile` (re-read on
+  (refresh token in the OS keychain under `chauth`, never on disk; without a working keychain `chauth connect` logs in at startup and keeps it in memory until it exits), or `file`, `field`, `statusFile` (re-read on
   every connection; [ADR 0004](adr/0004-tokens-from-login-or-file.md)).
   Without `authorizationDetails` the environment's tokens reach read only; `chauth login <env>`
   prints the value to add, one row `{"type": <details_type>, "locations": [<audience>], "identifier":
@@ -282,8 +282,12 @@ example: [`examples/connect.yaml`](../examples/connect.yaml).
   no default environment.
 - `listeners: [{listen, listenHTTP, env}]`: local ports bound to an environment; either address may
   be left out. A bound listener on the top-level address takes it over.
-- The browser login runs on `chauth login <env>` and on the first native connection without a stored
-  login; the HTTP port never starts one and answers 401 naming `chauth login <env>`. The HTTP port
+- The browser login runs on `chauth login <env>`, in the background once `chauth connect` is serving
+  for every environment without a usable refresh token, and on a native connection that finds none;
+  the HTTP port never starts one and answers 401 "not logged in to <env>; run chauth login <env>, or
+  without a working keychain restart chauth connect", or at once with "logging in to <env> in the
+  browser" while a login runs. Without a working keychain the refresh token
+  lives in `chauth connect`'s memory only, never on disk. The HTTP port
   refuses requests from web pages ([ADR 0004](adr/0004-tokens-from-login-or-file.md)).
 - `callbackPort` (default `8250`): loopback port of the browser login redirect; `0` picks a free one.
 

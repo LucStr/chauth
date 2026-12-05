@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.1
+
+- Fix: on a host without an unlocked keychain (a headless Linux VM without Secret Service), `chauth
+  login` lost the refresh token and `chauth connect` could never connect over HTTP. `chauth connect`
+  now runs the browser login itself in the background once its ports serve, for every environment
+  without a usable refresh token, and keeps the token in memory only, never on disk; it warns once that you will log in
+  again when it restarts. `chauth login` on such a host still prints what the token reaches, and
+  warns once that the token is lost when it exits and that `chauth connect` logs in itself.
+
 ## v0.3.0
 
 - Breaking: the token's scope no longer decides access ([ADR 0008](docs/adr/0008-details-decide-not-scope.md)).

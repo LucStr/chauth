@@ -40,6 +40,8 @@ type Options struct {
 	OpenBrowser  func(url string) error
 	CallbackPort int
 	Log          *slog.Logger
+	// MemoryOnlyWarning replaces connect's warning when the keychain refuses a refresh token.
+	MemoryOnlyWarning string
 }
 
 // BuildEnvs turns a config checked by connect.File.Validate into environments.
@@ -86,10 +88,14 @@ func BuildEnvs(f *connect.File, o Options) ([]*Env, error) {
 				}
 				details = buf.String()
 			}
+			log := o.Log
+			if log != nil {
+				log = log.With("env", name)
+			}
 			e.Tokens = connect.New(connect.Options{
 				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: t.Scope, AuthorizationDetails: details,
-				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t),
-			}, o.Log)
+				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t), MemoryOnlyWarning: o.MemoryOnlyWarning,
+			}, log)
 		}
 		envs = append(envs, e)
 	}
@@ -200,8 +206,36 @@ func (c *Connector) route(target, env string) (*Env, string, error) {
 	return c.envs[name], rest, nil
 }
 
-// Run listens on every listener and serves until ctx ends or a listener fails; open native
-// connections are waited for, open HTTP requests get 5 s.
+// LogInMissing runs the browser login for every environment without a usable refresh token, so
+// HTTP requests, which never open a browser, work on a machine whose keychain keeps nothing.
+func (c *Connector) LogInMissing(ctx context.Context) {
+	for _, name := range c.names {
+		if ctx.Err() != nil {
+			return
+		}
+		src, ok := c.envs[name].Tokens.(interface {
+			Token(context.Context) (string, error)
+			TokenWithoutLogin(context.Context) (string, error)
+		})
+		if !ok {
+			continue
+		}
+		_, err := src.TokenWithoutLogin(ctx)
+		if errors.Is(err, connect.ErrLoginInProgress) {
+			continue
+		}
+		if errors.Is(err, connect.ErrLoginRequired) {
+			c.log.Info("not logged in; logging in", "env", name)
+			_, err = src.Token(ctx)
+		}
+		if err != nil && ctx.Err() == nil {
+			c.log.Warn(fmt.Sprintf("could not log in to %s: %v; restart chauth connect to try again (with a working keychain, chauth login %s also works)", name, err, name), "env", name)
+		}
+	}
+}
+
+// Run listens on every listener and serves until ctx ends or a listener fails, logging in where
+// needed only once serving; open native connections are waited for, open HTTP requests get 5 s.
 func (c *Connector) Run(ctx context.Context, listeners []Listener) error {
 	type server struct {
 		ln     net.Listener
@@ -242,6 +276,7 @@ func (c *Connector) Run(ctx context.Context, listeners []Listener) error {
 			}
 		}()
 	}
+	go c.LogInMissing(ctx)
 	var err error
 	for range servers {
 		if e := <-errs; e != nil && err == nil {

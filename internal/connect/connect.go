@@ -3,10 +3,12 @@
 package connect
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -32,7 +34,12 @@ type Options struct {
 	Store       TokenStore
 	// StoreKey names the refresh token in Store.
 	StoreKey string
+	// MemoryOnlyWarning is logged once when Store refuses the refresh token; empty is connect's.
+	MemoryOnlyWarning string
 }
+
+// ConnectMemoryOnly is the warning of a long-running connector whose keychain keeps nothing.
+const ConnectMemoryOnly = "no unlocked keychain; token kept in memory only, you will log in again when chauth connect restarts"
 
 // TokenStore keeps the refresh token between runs.
 type TokenStore interface {
@@ -65,7 +72,11 @@ type Connector struct {
 	disc      *discovery
 	access    string
 	accessExp time.Time
-	refreshed string
+	// refreshed is the latest refresh token; without a working Store it is the only copy.
+	refreshed   string
+	storeWarned bool
+	// loggingIn is read without mu: a browser login holds mu for minutes.
+	loggingIn atomic.Bool
 }
 
 // accessMargin is how long a cached access token must still be valid; serve checks it only at connect.
@@ -80,9 +91,8 @@ func (c *Connector) Login(ctx context.Context) error {
 	c.mu.Lock()
 	c.access, c.refreshed = "", ""
 	c.mu.Unlock()
-	if err := c.opts.Store.Delete(c.opts.StoreKey); err != nil {
-		c.log.Warn("could not clear the stored refresh token", "error", err)
-	}
+	// A store that cannot delete cannot keep the new token either; Set's failure is the one warning.
+	_ = c.opts.Store.Delete(c.opts.StoreKey)
 	_, err := c.Token(ctx)
 	return err
 }
@@ -90,17 +100,35 @@ func (c *Connector) Login(ctx context.Context) error {
 // ErrLoginRequired is returned by TokenWithoutLogin when only a browser login could give a token.
 var ErrLoginRequired = errors.New("browser login required")
 
-// Token returns a database token valid for at least accessMargin, refreshing or logging in as needed.
-func (c *Connector) Token(ctx context.Context) (string, error) { return c.token(ctx, true) }
+// ErrLoginInProgress is returned by TokenWithoutLogin while a browser login is running.
+var ErrLoginInProgress = errors.New("browser login in progress")
 
-// TokenWithoutLogin is Token without the browser login: it uses the cached or refreshed token only.
+// Token returns a database token valid for at least accessMargin, refreshing or logging in as needed.
+func (c *Connector) Token(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.token(ctx, true)
+}
+
+// TokenWithoutLogin is Token without the browser login: it uses the cached or refreshed token only,
+// and polls for mu so a Token that turns into a browser login while it waits sends it away at once.
 func (c *Connector) TokenWithoutLogin(ctx context.Context) (string, error) {
+	for !c.mu.TryLock() {
+		if c.loggingIn.Load() {
+			return "", ErrLoginInProgress
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	defer c.mu.Unlock()
 	return c.token(ctx, false)
 }
 
+// token needs c.mu held.
 func (c *Connector) token(ctx context.Context, interactive bool) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.access != "" && time.Until(c.accessExp) > accessMargin {
 		return c.access, nil
 	}
@@ -127,7 +155,10 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 		if !interactive {
 			return "", ErrLoginRequired
 		}
-		if tok, err = c.login(ctx, c.disc); err != nil {
+		c.loggingIn.Store(true)
+		tok, err = c.login(ctx, c.disc)
+		c.loggingIn.Store(false)
+		if err != nil {
 			return "", err
 		}
 	}
@@ -135,8 +166,9 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 	c.accessExp = accessExpiry(tok, time.Now())
 	if tok.RefreshToken != "" {
 		c.refreshed = tok.RefreshToken
-		if err := c.opts.Store.Set(c.opts.StoreKey, tok.RefreshToken); err != nil {
-			c.log.Warn("could not save the refresh token; you will log in again next run", "error", err)
+		if err := c.opts.Store.Set(c.opts.StoreKey, tok.RefreshToken); err != nil && !c.storeWarned {
+			c.storeWarned = true
+			c.log.Warn(cmp.Or(c.opts.MemoryOnlyWarning, ConnectMemoryOnly), "error", err)
 		}
 	}
 	return c.access, nil
