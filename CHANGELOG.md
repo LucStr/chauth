@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.0
 
 - Breaking: RFC 9396 rows decide access at every level ([ADR 0009](docs/adr/0009-rar-rows-decide-access.md)),
   through pgauth's `pkg/rar`. `ChRole.spec.rows` (`{identifier: "*" | <db>/* | <db>/<table>, actions}`)
