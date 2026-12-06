@@ -225,8 +225,13 @@ func httpClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{TLSClientConfig: shared.ClientTLS}}
 }
 
-func chRole(name string, grants ...string) string {
-	return fmt.Sprintf("---\napiVersion: chauth.dev/v1alpha1\nkind: ChRole\nmetadata: {name: %s}\nspec:\n  grants: [%s]\n", name, strings.Join(grants, ", "))
+func chRole(name string, rows ...string) string {
+	return fmt.Sprintf("---\napiVersion: chauth.dev/v1alpha1\nkind: ChRole\nmetadata: {name: %s}\nspec:\n  rows: [%s]\n", name, strings.Join(rows, ", "))
+}
+
+// namedRole is a ChRole that gives only the upstream role role on main at level.
+func namedRole(name, role, level string) string {
+	return chRole(name) + fmt.Sprintf("  roles: [{instance: main, role: %s, level: %s}]\n", role, level)
 }
 
 func binding(name, role string, subjects ...string) string {
@@ -238,10 +243,10 @@ func user(name string) string  { return "{kind: User, name: '" + name + "'}" }
 func group(name string) string { return "{kind: Group, name: " + name + "}" }
 
 var (
-	coreRead  = binding("core", "main.core.read", user(chtest.User))
-	coreWrite = binding("core", "main.core.write", user(chtest.User))
-	queryLog  = chRole("ql", "{instance: main, role: chauth_querylog_read, level: read}") + binding("ql", "ql", user(chtest.User))
-	allRead   = chRole("all", `{instance: main, database: "*", level: read}`) + binding("all", "all", group("analysts"))
+	coreRead  = binding("core", "core.read", user(chtest.User))
+	coreWrite = binding("core", "core.write", user(chtest.User))
+	queryLog  = namedRole("ql", "chauth_querylog_read", "read") + binding("ql", "ql", user(chtest.User))
+	allRead   = chRole("all", `{identifier: "*", actions: [read]}`) + binding("all", "all", group("analysts"))
 )
 
 func TestRoleMatrix(t *testing.T) {
@@ -265,14 +270,12 @@ func TestRoleMatrix(t *testing.T) {
 		{"read level cannot insert", chtest.Claims{Details: chtest.Consent("write")}, coreRead, "core", "INSERT INTO core.items VALUES (2)", 0, 500, false},
 		{"details write with write binding writes", chtest.Claims{Details: chtest.Consent("write")}, coreWrite, "core", "INSERT INTO core.items VALUES (3)", 0, 200, true},
 		{"no details caps at read", chtest.Claims{}, coreWrite, "core", "INSERT INTO core.items VALUES (4)", 0, 500, false},
-		{"write scope without details stays read", chtest.Claims{Scope: "clickhouse:write"}, coreWrite, "core", "INSERT INTO core.items VALUES (5)", 0, 500, false},
 		{"named role on default database", chtest.Claims{}, queryLog, "", "SELECT count() FROM system.query_log", 0, 200, true},
 		{"named role on explicit default", chtest.Claims{}, queryLog, "default", "SELECT count() FROM system.query_log", 0, 200, true},
 		{"qualified explicit default", chtest.Claims{}, queryLog, "main/default", "SELECT currentDatabase() = 'default'", 0, 200, true},
 		{"named role gives no database", chtest.Claims{}, queryLog, "core", "", 497, 403, false},
 		{"database star reads every database", chtest.Claims{User: "bo@example.com", Groups: []string{"analysts"}}, allRead, "otel", "SELECT count() FROM otel.spans", 0, 200, true},
 		{"no binding", chtest.Claims{User: "bo@example.com"}, coreRead, "core", "", 497, 403, false},
-		{"scope does not decide", chtest.Claims{Scope: "openid"}, coreRead, "core", "SELECT count() FROM core.items", 0, 200, true},
 		{"client outside the allowlist", chtest.Claims{Client: "other-app"}, coreRead, "core", "", 497, 401, false},
 		{"chauth-cli client", chtest.Claims{Client: chtest.CLIClient}, coreRead, "core", "SELECT 1", 0, 200, true},
 		{"expired token", chtest.Claims{Expired: true}, coreRead, "core", "", 497, 401, false},
@@ -364,7 +367,7 @@ func TestAudit(t *testing.T) {
 }
 
 func TestHostileEmail(t *testing.T) {
-	h := start(t, binding("any", "main.core.read", group("staff")), nil)
+	h := start(t, binding("any", "core.read", group("staff")), nil)
 	ctx := context.Background()
 	tests := []struct {
 		email string
@@ -736,7 +739,7 @@ func TestDiscoveryAndAccess(t *testing.T) {
 		t.Fatal(status)
 	}
 	if d.Native != "localhost:9440" || d.HTTP != "https://localhost:8443" || d.Issuer != shared.Issuer.URL() || d.Audience != chtest.Audience ||
-		d.Scopes.Write != "clickhouse:write" || d.DetailsType != "clickhouse" || len(d.Instances) != 1 || d.Instances[0].Roles[0] != "chauth_querylog_read" || d.AccessHelp == "" {
+		d.DetailsType != "clickhouse" || len(d.Instances) != 1 || d.Instances[0].Roles[0] != "chauth_querylog_read" || d.AccessHelp == "" {
 		t.Errorf("discovery %+v", d)
 	}
 	tests := []struct {
@@ -925,7 +928,7 @@ func TestRulesChange(t *testing.T) {
 // TestReadOnlyDatabase gives write on every database while system is read-only: the temp user gets
 // chauth_system_read and no write role there, and /v1/access reports system at read.
 func TestReadOnlyDatabase(t *testing.T) {
-	h := start(t, chRole("everything", `{instance: main, database: "*", level: write}`)+binding("everything", "everything", user(chtest.User)), nil)
+	h := start(t, chRole("everything", `{identifier: "*", actions: [write]}`)+binding("everything", "everything", user(chtest.User)), nil)
 	tok := shared.Issuer.Token(chtest.Claims{Details: chtest.Consent("write")})
 	var raw json.RawMessage
 	want := `[{"instance":"main","level":"write","databases":[{"database":"core","level":"write"},{"database":"otel","level":"write"},{"database":"system","level":"read"}],"roles":[]}]`
@@ -1038,7 +1041,7 @@ func TestMixedCaseDatabase(t *testing.T) {
 		mustRoot(t, "DROP ROLE IF EXISTS chauth_Mixed_read")
 		mustRoot(t, "DROP DATABASE IF EXISTS Mixed")
 	})
-	h := start(t, binding("mixed", "main.Mixed.read", user(chtest.User)), func(c *chconfig.Config) {
+	h := start(t, binding("mixed", "Mixed.read", user(chtest.User)), func(c *chconfig.Config) {
 		c.Instances[0].Databases = append(c.Instances[0].Databases, "Mixed")
 		c.Instances[0].ReadOnlyDatabases = append(c.Instances[0].ReadOnlyDatabases, "Mixed")
 	})

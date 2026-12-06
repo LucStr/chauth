@@ -15,7 +15,7 @@ func TestLint(t *testing.T) {
 		return dir
 	}
 	role := func(grant string) string {
-		return writeDir("apiVersion: chauth.dev/v1alpha1\nkind: ChRole\nmetadata: {name: x}\nspec: {grants: [" + grant + "]}\n")
+		return writeDir("apiVersion: chauth.dev/v1alpha1\nkind: ChRole\nmetadata: {name: x}\nspec: {rows: [" + grant + "]}\n")
 	}
 	const cfg = "../../examples/config.yaml"
 	tests := []struct {
@@ -25,9 +25,9 @@ func TestLint(t *testing.T) {
 	}{
 		{"examples without config", []string{"../../examples/rbac"}, 0},
 		{"examples with config", []string{"--config", cfg, "../../examples/rbac"}, 0},
-		{"write on every database, system read-only", []string{"--config", cfg, role(`{instance: main, database: "*", level: write}`)}, 0},
-		{"explicit write on a read-only database", []string{"--config", cfg, role("{instance: main, database: system, level: write}")}, 1},
-		{"read-only database is not checked without config", []string{role("{instance: main, database: system, level: write}")}, 0},
+		{"write on every database, system read-only", []string{"--config", cfg, role(`{identifier: "*", actions: [write]}`)}, 0},
+		{"explicit write on a read-only database", []string{"--config", cfg, role("{identifier: system/*, actions: [write]}")}, 1},
+		{"read-only database is not checked without config", []string{role("{identifier: system/*, actions: [write]}")}, 0},
 		{"a foreign kind", []string{writeDir("apiVersion: chauth.dev/v1alpha1\nkind: ClusterRole\nmetadata: {name: x}\nspec: {}\n")}, 1},
 		{"missing directory", []string{"../../examples/missing"}, 1},
 		{"directory without rule files", []string{t.TempDir()}, 1},

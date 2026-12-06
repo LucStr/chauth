@@ -28,7 +28,6 @@ chauth connect   # then: clickhouse-client -d prod/core, curl localhost:8123 --d
 | `oidc.usernameClaim` / `groupsClaim` / `clientIdClaim` | `email` / `groups` / `client_id` | claim names; the client id falls back to `azp` |
 | `oidc.usernameCaseInsensitive` | `true` | compare `User` subjects ignoring case; privileged bindings are safer on groups than on individual names |
 | `oidc.groupsPrefix` | none | prepended to every group before bindings are matched |
-| `oidc.scopes.read` / `.write` | `clickhouse:read` / `clickhouse:write` | what a connector asks the issuer for, published in discovery; a token's scope never decides access ([ADR 0008](adr/0008-details-decide-not-scope.md)) |
 | `oidc.detailsType` | `clickhouse` | the [`authorization_details`](#authorization-details) row type chauth reads and discovery publishes; rows of other types are skipped |
 | `rbac.dir` | required | `ChRole` / `ChRoleBinding` YAML, reread every `rbac.reloadInterval` (`10s`, must be positive) |
 | `limits.maxConnectionAge` | `12h` | a native connection is cut after this |
@@ -42,7 +41,7 @@ chauth connect   # then: clickhouse-client -d prod/core, curl localhost:8123 --d
 | `limits.maxPreAuthConnectionsPerIP` | `0` (off) | the same per client address; leave it off behind a load balancer that rewrites source addresses, where many clients share one |
 | `limits.maxHTTPConnections` | `2048` | open connections on the HTTPS port; more wait in the kernel's accept queue |
 | `limits.shutdownGrace` | `10s` | on SIGTERM, how long running HTTP requests may finish ([shutdown](#shutdown)) |
-| `instances[].name` | required | used in grants and built-in role names; no `/` or `.` |
+| `instances[].name` | required | used in `spec.roles` and targets (`<instance>/<db>`); no `/` or `.` |
 | `instances[].native` / `.http` | required | upstream `host:port` (native TLS) and `https://` URL |
 | `instances[].tlsMode` | `verify-full` | or `verify-ca`; `caFile` (system roots), `tlsServerName` (the URL's host) |
 | `instances[].databases` | required | databases served; each maps through `roleTemplate` and needs both its read and its write role upstream, held by the admin `WITH ADMIN OPTION`, unless it is in `readOnlyDatabases` (read role only): the [readiness](#readiness) self-test grants them all |
@@ -61,29 +60,42 @@ naming the database whose role does not. ClickHouse compares role names case-sen
 ## Rules
 
 Kinds `ChRole` and `ChRoleBinding`, apiVersion `chauth.dev/v1alpha1`, shaped like Kubernetes RBAC.
-Built-in roles are only `<instance>.<db>.read` and `<instance>.<db>.write` for each configured
-database; there is no admin or reader role. A grant is either a database grant or a named-role grant:
+Built-in roles are only `<db>.read` and `<db>.write` for each configured
+database (rows `<db>/*` at read or write); there is no admin or reader role. `spec.rows` is
+required and holds [authorization details](#authorization-details) rows without `type` and
+`locations`; `spec.roles` is optional and names upstream roles:
 
 ```yaml
 spec:
-  grants:
-    - {instance: main, database: core, level: write}              # chauth_core_write
-    - {instance: main, database: "*", level: read}                # every database of main
+  rows:
+    - {identifier: core/*, actions: [write]}        # chauth_core_write
+    - {identifier: "*", actions: [read]}            # every database
+    - {identifier: otel/spans, actions: [append]}   # INSERT on otel.spans, granted directly
+  roles:
     - {instance: main, role: chauth_querylog_read, level: read}   # must be in instances[].roles
 ```
 
-A named role is granted verbatim. A role holding `REMOTE`, `CLUSTER`, `URL` or `FILE` reaches beyond
+A row applies on every instance that serves its database. Inside one `ChRole` the most specific row
+wins (`<db>/<table>` over `<db>/*` over `*`), so `[]` actions exclude a table; several bindings add up.
+
+A named role is granted verbatim, and only when the token grants its level on every table: the
+token's rows must cover `{"*": [<level>]}`, so a token narrowed to some databases or tables, or with
+`[]`, never carries it, while a token without the claim carries read roles. A role holding `REMOTE`, `CLUSTER`, `URL` or `FILE` reaches beyond
 the per-database model (other servers, files, URLs), so bind such roles to administrators only.
 
-The temp user gets, for every database the holder reaches on the instance, the template role at
-the binding level narrowed by the token's [authorization details](#authorization-details) (at most read
-for a token without them), plus each named role whose level that cap reaches. The target
+The temp user gets, for every database the holder reaches on the instance, what the bindings ∩ the
+read-only cap ∩ the token's [authorization details](#authorization-details) leave there (at most read
+for a token without them): a template role, table privileges granted directly, or both, plus the
+named roles above. The target
 database only sets the session default, because a ClickHouse query can name any database.
 
 **Read-only databases.** On a database in `instances[].readOnlyDatabases` (for example `system`),
-every grant gives only the read role, including a write grant on `database: "*"`, so
-`chauth_system_write` never has to exist. An explicit `{database: system, level: write}` is a
-mistake and `chauth lint --config` rejects it; serve caps it to read.
+every row gives at most read, including `{identifier: "*", actions: [write]}`, so
+`chauth_system_write` never has to exist. An explicit row with more than read on `system/*` or a
+`system` table is a mistake when every instance serving `system` marks it read-only, and
+`chauth lint --config` rejects it; serve caps it to read on each read-only instance.
+A database row reaches the whole database only at read or write, the template roles; its
+append, modify or remove reach a table only where the token names that table.
 
 `chauth lint [--config config.yaml] <dir>` checks the rules offline. Without `--config` it checks
 each object and the references between them; with it, also instances, databases, the roles
@@ -143,7 +155,7 @@ serve's HTTPS port answers four requests of its own; every other path is proxied
 ```json
 {"native": "chauth.example.com:9440", "http": "https://chauth.example.com:8443",
  "issuer": "https://auth.example.com/", "audience": "https://clickhouse.example.com",
- "scopes": {"read": "clickhouse:read", "write": "clickhouse:write"}, "details_type": "clickhouse",
+ "details_type": "clickhouse",
  "instances": [{"name": "main", "databases": ["core", "otel", "system"], "roles": ["chauth_querylog_read"]}],
  "access_help": "Ask for access at https://access.example.com."}
 ```
@@ -158,76 +170,71 @@ details and the read-only cap, one entry per instance with anything reachable (`
   "roles": ["chauth_querylog_read"]}]
 ```
 
-A database reached through [authorization details](#authorization-details) tables lists them as
+A database with table privileges granted directly lists them as
 `"tables": [{"table": "items", "verb": "insert"}]`. `level` is the temp user's level on that instance: `write` when any database or named role is
 reached at write, else `read` (the temp user then has `readonly = 2`). `chauth ls` prints these
 entries as a database table followed by the named roles. The types are `internal/chapi`.
 
 ## Authorization details
 
-A token may carry the `authorization_details` claim (RFC 9396) to narrow what its bindings give. A
-token without it gets what the bindings give, capped at read; the token's OAuth scope never decides
-access. Each row:
+A token may carry the `authorization_details` claim (RFC 9396) to narrow what its bindings give
+([ADR 0009](adr/0009-rar-rows-decide-access.md)). A token without it is `{"*": ["read"]}`; `[]`
+grants nothing; the token's OAuth scope never decides access. Each row:
 
 ```json
 [{"type": "clickhouse", "locations": ["https://clickhouse.example.com"], "identifier": "*", "actions": ["read"]},
- {"type": "clickhouse", "locations": ["https://clickhouse.example.com"], "identifier": "core", "actions": ["write"]},
- {"type": "clickhouse", "locations": ["https://clickhouse.example.com"], "identifier": "core",
-  "tables": [{"name": "items", "verbs": ["insert", "select"]}]}]
+ {"type": "clickhouse", "locations": ["https://clickhouse.example.com"], "identifier": "core/*", "actions": ["write"]},
+ {"type": "clickhouse", "locations": ["https://clickhouse.example.com"], "identifier": "otel/spans", "actions": ["append"]}]
 ```
 
 | Field | Rule |
 | --- | --- |
 | `type` | rows of another type are skipped |
 | `locations` | exactly one, equal to `oidc.audience` |
-| `identifier` | `*` or a database name (on every instance that serves it); the database's own rows win over `*` |
-| `actions` | consent row: `read` or `write` (write includes read), the whole database at most at that level |
-| `tables` | run row: `[{name, verbs}]`, the bare table name and any of `select`, `insert`, `update`, `delete`; a database with run rows reaches only those tables |
+| `identifier` | `*`, `<db>/*` or `<db>/<table>` (segments `[A-Za-z0-9_$-]+`), on every instance that serves the database; unique within the claim |
+| `actions` | any of `read`, `append`, `modify`, `remove`; `write` is all four; `modify` and `remove` imply `read`; `[]` excludes |
 
-A present claim that is `null` or not an array, a claim or field name not spelled exactly or given
-twice, a row with an unknown field, both or neither of
-`actions` and `tables`, `tables` on `*`, or a location other than the audience refuses the token
-(497, or 401 on `/v1/access`); only an absent claim means no claim, and only from a client not in
-`oidc.requireDetailsClients`.
+At most 64 rows. A present claim that is `null` or not an array, a claim or field name not spelled
+exactly or given twice, an unknown field, a bad identifier or action (mixed case included), or a
+location other than the audience refuses the token (497, or 401 on `/v1/access`); only an absent
+claim means no claim, and only from a client not in `oidc.requireDetailsClients`. The model is
+pgauth's `pkg/rar`, shared with pgauth and the issuer.
 
-A token with run rows lasts no longer than its `exp`: its native connection is cut and its HTTP
+Access is bindings ∩ read-only cap ∩ token, table by table; inside each the most specific row wins.
+chauth maps the result per database: what every table there keeps, rounded down to read or write,
+is the database's template role; what a table gets beyond it is granted directly (`read` →
+`SELECT`, `append` → `INSERT`, `modify` → `ALTER UPDATE` and `SELECT`, `remove` → `ALTER DELETE`
+and `SELECT`). So `{core/*: [write], core/secret: []}` gives no role on `core` at all: a role cannot
+leave a table out. That the issuer kept a run within consent is the issuer's check, not chauth's.
+
+A token with direct table privileges lasts no longer than its `exp`: its native connection is cut and its HTTP
 request cancelled then, and its temp user is not handed out after it, instead of `maxConnectionAge`.
 
-chauth caps by bindings ∩ the rows in the token, and every row only narrows. A
-database's consent level is its own `actions` rows, else the `*` rows. Run rows keep each verb the
-level allows (`select` needs read, the rest write) when the token also carries a consent row for
-that database, else the bindings; a token whose verbs all exceed it is refused
-on that database. A narrowed run token carries only run rows: that the run stays within consent is
-the issuer's check, not chauth's. A database without a row is not reached. Named roles
-(`instances[].roles`) follow the lowest consent row when a `*` row exists, and are dropped without
-one or when any row names tables. On a read-only database run rows keep only `select`.
-
-A run row's verb is also kept only when the role the binding gives on that database
-(`roleTemplate` at the binding's level after the caps) holds it itself, read from `system.grants`
+A direct privilege is also kept only when the template role the bindings give on that table
+(write when they give more than read there, after the caps) holds it itself, read from `system.grants`
 after every passing self-test: a grant on the database or the table, or a parent privilege
 (`ALTER` for `ALTER UPDATE`); a column-level grant, a partial revoke touching the table, or a role
 granted to that role count as not holding it, and any partial revoke of the verb on the role counts
 for every database and table (`system.grants` shows prefix revokes such as `review_*.*` or `sec*`
 by their prefix only).
-A database with any row policy (`system.row_policies`, on a table or the whole database) gets no run
-rows at all, because a direct grant would not carry a policy aimed at the binding's role, and so does
+A database with any row policy (`system.row_policies`, on a table or the whole database) gets no
+direct privileges at all, because a direct grant would not carry a policy aimed at the role, and so does
 a database on which the admin lacks `SHOW ROW POLICIES` (checked with `CHECK GRANT ... ON <db>.*`),
 since a server may hide its policies; ClickHouse Cloud's default user cannot grant it on `system`,
-so `system` gets no run rows there. So a
+so `system` gets no direct privileges there. So a
 direct table grant never reaches past what the binding's role reaches. chauth reads both after every
-passing self-test, so a revoke or a new row policy upstream takes effect for run rows within
+passing self-test, so a revoke or a new row policy upstream takes effect within
 `limits.selfTestInterval` (10m by default); until then the previous read holds.
 
-The `bindings` field of `connect` lines lists the bindings that gave anything before
+The `bindings` field of `connect` lines lists the bindings that gave anything on the instance before
 `authorization_details` narrowed it, so it may name a binding whose databases the claim removed.
 
-Tables are granted to the temp user directly (`SELECT`, `INSERT`, `ALTER UPDATE`, `ALTER DELETE` on
-`<db>.<table>`), never DDL, and go away with the user; the template roles of that database are not
-granted. The admin needs those privileges on `<db>.*` `WITH GRANT OPTION` for each writable
-database, `SELECT ... WITH GRANT OPTION` on each table a read-only database's read role names (never
-`<db>.*`: ClickHouse Cloud cannot grant `system.*`), `SELECT` on the listed columns of
-`system.grants`, `SELECT(database)` on `system.row_policies` and `SHOW ROW POLICIES ON <db>.*` per
-database that should take run tokens ([upstream setup](#upstream-setup)). Every `connect` line logs them as `tables` (`<db>.<table>:<verb>`).
+Direct privileges are never DDL and go away with the temp user. The admin needs them on `<db>.*`
+`WITH GRANT OPTION` for each writable database, `SELECT ... WITH GRANT OPTION` on each table a
+read-only database's read role names (never `<db>.*`: ClickHouse Cloud cannot grant `system.*`),
+`SELECT` on the listed columns of `system.grants`, `SELECT(database)` on `system.row_policies` and
+`SHOW ROW POLICIES ON <db>.*` per database that should take table rows ([upstream setup](#upstream-setup)).
+Every `connect` line logs them as `tables` (`<db>.<table>:<verb>`).
 
 `GET /v1/tables?db=<db>` (or `<instance>/<db>`) with `Authorization: Bearer <token>`: the tables of a
 database the token reaches, with the rows of their active parts; a token limited to tables gets only
@@ -277,7 +284,8 @@ example: [`examples/connect.yaml`](../examples/connect.yaml).
   every connection; [ADR 0004](adr/0004-tokens-from-login-or-file.md)).
   Without `authorizationDetails` the environment's tokens reach read only; `chauth login <env>`
   prints the value to add, one row `{"type": <details_type>, "locations": [<audience>], "identifier":
-  "*", "actions": ["read"]}`. For write, use `"actions": ["write"]` and add the write scope to `scope`.
+  "*", "actions": ["read"]}`. For write, use `"actions": ["write"]`. `scope` defaults to
+  `openid offline_access email groups`; it picks no database access.
 - `listen` (default `127.0.0.1:9000`) and `listenHTTP` (default `127.0.0.1:8123`): local ports with
   no default environment.
 - `listeners: [{listen, listenHTTP, env}]`: local ports bound to an environment; either address may

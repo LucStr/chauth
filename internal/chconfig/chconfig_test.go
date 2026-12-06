@@ -20,7 +20,7 @@ func TestExampleLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.OIDC.Scopes.Read != "clickhouse:read" || time.Duration(c.Limits.LeaseDuration) != 6*time.Hour || c.Instances[0].RoleFor("core", rbac.Write) != "chauth_core_write" ||
+	if c.OIDC.DetailsType != "clickhouse" || time.Duration(c.Limits.LeaseDuration) != 6*time.Hour || c.Instances[0].RoleFor("core", rbac.Write) != "chauth_core_write" ||
 		c.Instances[0].RoleFor("system", rbac.Write) != "chauth_system_read" || time.Duration(c.Limits.SelfTestInterval) != 10*time.Minute ||
 		strings.Join(c.Instances[0].GrantableRoles(), ",") != "chauth_core_read,chauth_core_write,chauth_otel_read,chauth_otel_write,chauth_querylog_read,chauth_system_read" {
 		t.Fatalf("%+v", c)
@@ -128,21 +128,19 @@ func TestUpstreamRoles(t *testing.T) {
 	c.ApplyDefaults()
 	in := c.Instances[0]
 	tests := []struct {
-		name    string
-		granted rbac.Granted
-		want    []string
+		name  string
+		dbs   map[string]rbac.Level
+		roles []string
+		want  []string
 	}{
-		{"levels, named roles, duplicates", rbac.Granted{
-			Databases: map[string]rbac.Level{"system": rbac.Read, "core": rbac.Write, "gone": rbac.None},
-			Roles:     []string{"chauth_querylog_read", "chauth_core_write"},
-		}, []string{"chauth_core_write", "chauth_querylog_read", "chauth_system_read"}},
-		{"write on a read-only database gives only its read role", rbac.Granted{
-			Databases: map[string]rbac.Level{"system": rbac.Write, "core": rbac.Write},
-		}, []string{"chauth_core_write", "chauth_system_read"}},
-		{"read stays read", rbac.Granted{Databases: map[string]rbac.Level{"system": rbac.Read}}, []string{"chauth_system_read"}},
+		{"levels, named roles, duplicates", map[string]rbac.Level{"system": rbac.Read, "core": rbac.Write, "gone": rbac.None},
+			[]string{"chauth_querylog_read", "chauth_core_write"}, []string{"chauth_core_write", "chauth_querylog_read", "chauth_system_read"}},
+		{"write on a read-only database gives only its read role", map[string]rbac.Level{"system": rbac.Write, "core": rbac.Write}, nil,
+			[]string{"chauth_core_write", "chauth_system_read"}},
+		{"read stays read", map[string]rbac.Level{"system": rbac.Read}, nil, []string{"chauth_system_read"}},
 	}
 	for _, tt := range tests {
-		if got := in.UpstreamRoles(tt.granted); !slices.Equal(got, tt.want) {
+		if got := in.UpstreamRoles(tt.dbs, tt.roles); !slices.Equal(got, tt.want) {
 			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
 		}
 	}
@@ -151,25 +149,35 @@ func TestUpstreamRoles(t *testing.T) {
 func TestCheckReadOnly(t *testing.T) {
 	c := valid()
 	c.Instances[0].ReadOnlyDatabases = []string{"system"}
+	writable := c.Instances[0]
+	writable.Name, writable.ReadOnlyDatabases = "replica", nil
+	both := valid()
+	both.Instances = append([]Instance{c.Instances[0]}, writable)
 	tests := []struct {
 		name  string
 		grant string
 		err   string
+		cfg   *Config
 	}{
-		{"explicit write on a read-only database", "{instance: main, database: system, level: write}", "a.yaml:4: database main/system is read-only (instances[].readOnlyDatabases); grant it at level read"},
-		{"read on a read-only database", "{instance: main, database: system, level: read}", ""},
-		{"write on every database is capped, not refused", `{instance: main, database: "*", level: write}`, ""},
-		{"write on a writable database", "{instance: main, database: core, level: write}", ""},
-		{"unknown instance is left to rbac", "{instance: logs, database: system, level: write}", ""},
+		{"write where another instance serves it writable", "{identifier: system/*, actions: [write]}", "", &both},
+		{"explicit write on a read-only database", "{identifier: system/*, actions: [write]}", "a.yaml:1: row system/*: database system is read-only on every instance serving it (instances[].readOnlyDatabases); give it actions [read]", nil},
+		{"modify on a read-only table", "{identifier: system/query_log, actions: [modify]}", "a.yaml:1: row system/query_log: database system is read-only on every instance serving it (instances[].readOnlyDatabases); give it actions [read]", nil},
+		{"read on a read-only database", "{identifier: system/*, actions: [read]}", "", nil},
+		{"write on every database is capped, not refused", `{identifier: "*", actions: [write]}`, "", nil},
+		{"write on a writable database", "{identifier: core/*, actions: [write]}", "", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			yaml := "apiVersion: chauth.dev/v1alpha1\nkind: ChRole\nmetadata: {name: x}\nspec: {grants: [" + tt.grant + "]}\n"
+			yaml := "apiVersion: chauth.dev/v1alpha1\nkind: ChRole\nmetadata: {name: x}\nspec: {rows: [" + tt.grant + "]}\n"
 			res, errs := rbac.Parse([]rbac.File{{Name: "a.yaml", Data: []byte(yaml)}})
 			if len(errs) > 0 {
 				t.Fatal(errs)
 			}
-			errs = c.CheckReadOnly(res)
+			cfg := &c
+			if tt.cfg != nil {
+				cfg = tt.cfg
+			}
+			errs = cfg.CheckReadOnly(res)
 			if tt.err == "" && len(errs) > 0 || tt.err != "" && (len(errs) != 1 || errs[0].Error() != tt.err) {
 				t.Fatalf("errors = %v, want %q", errs, tt.err)
 			}

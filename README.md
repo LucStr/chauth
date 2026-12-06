@@ -41,7 +41,7 @@ Clients can also skip the connector and send the token directly, as in the examp
 ## What chauth is not
 
 - **Not a fine-grained authorization engine.** chauth decides which upstream roles a person gets:
-  per database at read or write, or named roles from an allowlist. Table, column and row rules are
+  per database at read or write, table privileges on top, or named roles from an allowlist. Table, column and row rules are
   ordinary ClickHouse grants and row policies on those roles.
 - **Not a query firewall.** chauth never reads query text; rights come only from the roles.
 - **Not a connection pooler.** Every native client connection is one upstream connection.
@@ -165,7 +165,7 @@ GRANT SHOW ROW POLICIES ON otel.* TO chauth_admin;
   cannot grant keeps the instance not ready.
 - `SELECT, INSERT, ALTER UPDATE, ALTER DELETE ON <db>.* WITH GRANT OPTION` for every writable
   database, and `SELECT ... WITH GRANT OPTION` on each table a read-only database's read role names,
-  let chauth grant a run token's declared tables to its temp user directly;
+  let chauth grant a token's table rows to its temp user directly;
   the self-test grants them too, so a missing one keeps the instance not ready for every token
   ([authorization details](docs/config.md#authorization-details)).
 - `SELECT(...) ON system.grants`, `SELECT(database) ON system.row_policies` and `SHOW ROW POLICIES ON
@@ -191,8 +191,9 @@ apiVersion: chauth.dev/v1alpha1
 kind: ChRole
 metadata: {name: analytics-read}
 spec:
-  grants:
-    - {instance: main, database: core, level: read}
+  rows:
+    - {identifier: core/*, actions: [read]}
+  roles:
     - {instance: main, role: chauth_querylog_read, level: read}
 ---
 apiVersion: chauth.dev/v1alpha1
@@ -207,9 +208,11 @@ A rules directory that is missing, unreadable or holds no `*.yaml` rule file is 
 invalid set: serve is not ready at startup and keeps the last valid set at reload. To deny everyone,
 keep `ChRole`s without bindings.
 
-Every configured database also has built-in roles `<instance>.<db>.read` and `<instance>.<db>.write`.
-The level a binding gives is narrowed by the token's `authorization_details` rows, and capped at read
-for a token without them; the OAuth scope a token carries never decides access. Details, the serve config and the connect
+Every configured database also has built-in roles `<db>.read` and `<db>.write`.
+`spec.rows` are RFC 9396 `authorization_details` rows (`*`, `<db>/*` or `<db>/<table>`; actions
+`read`, `append`, `modify`, `remove`), the same shape the token carries: access is the bindings ∩
+the token's rows, table by table, and read only for a token without them. The OAuth scope a token
+carries never decides access. Details, the serve config and the connect
 config: [`docs/config.md`](docs/config.md).
 
 ## Security notes

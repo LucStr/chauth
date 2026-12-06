@@ -4,6 +4,7 @@ package chconnect
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -93,7 +94,7 @@ func BuildEnvs(f *connect.File, o Options) ([]*Env, error) {
 				log = log.With("env", name)
 			}
 			e.Tokens = connect.New(connect.Options{
-				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: t.Scope, AuthorizationDetails: details,
+				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: cmp.Or(t.Scope, connect.LoginScope), AuthorizationDetails: details,
 				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t), MemoryOnlyWarning: o.MemoryOnlyWarning,
 			}, log)
 		}

@@ -187,16 +187,16 @@ func (e *Env) TempUsers() (string, error) {
 	return e.Root("SELECT count() FROM system.users WHERE startsWith(name, 'chauth_tmp_')")
 }
 
-// Consent is an authorization_details claim with one consent row on every database for action.
+// Consent is an authorization_details claim with one row {"*": [action]}.
 func Consent(action string) any {
 	return []any{map[string]any{"type": "clickhouse", "locations": []string{Audience}, "identifier": "*", "actions": []string{action}}}
 }
 
-// Claims are a token's contents; the zero value is a read-scoped token without authorization_details.
+// Claims are a token's contents; the zero value is a token without authorization_details.
 type Claims struct {
-	User, Client, Audience, Scope string
-	Groups                        []string
-	Expired                       bool
+	User, Client, Audience string
+	Groups                 []string
+	Expired                bool
 	// TTL overrides the default 15-minute lifetime.
 	TTL time.Duration
 	// Alg is RS256 (default) or ES256; Kid overrides the key's own id.
@@ -264,7 +264,6 @@ func (is *Issuer) Token(c Claims) string {
 	set(&c.Client, Client)
 	set(&c.Audience, Audience)
 	set(&c.User, User)
-	set(&c.Scope, "clickhouse:read")
 	exp := time.Now().Add(15 * time.Minute)
 	if c.TTL > 0 {
 		exp = time.Now().Add(c.TTL)
@@ -274,7 +273,7 @@ func (is *Issuer) Token(c Claims) string {
 	}
 	claims := map[string]any{
 		"iss": is.srv.URL, "sub": Subject, "aud": c.Audience, "client_id": c.Client,
-		"exp": exp.Unix(), "iat": time.Now().Add(-time.Hour).Unix(), "email": c.User, "groups": c.Groups, "scope": c.Scope,
+		"exp": exp.Unix(), "iat": time.Now().Add(-time.Hour).Unix(), "email": c.User, "groups": c.Groups,
 	}
 	if c.Details != nil {
 		claims["authorization_details"] = c.Details
