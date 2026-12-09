@@ -28,12 +28,14 @@ const DefaultDatabase = "default"
 type Config struct {
 	Listen Listen `json:"listen"`
 	// AccessHelp is appended to every "no binding grants it" denial: where to ask for access.
-	AccessHelp string      `json:"accessHelp"`
-	TLS        config.TLS  `json:"tls"`
-	OIDC       config.OIDC `json:"oidc"`
-	RBAC       config.RBAC `json:"rbac"`
-	Limits     Limits      `json:"limits"`
-	Instances  []Instance  `json:"instances"`
+	AccessHelp string `json:"accessHelp"`
+	// CLIClientID is the public OIDC client people log in with; discovery publishes it for `chauth env add`.
+	CLIClientID string      `json:"cliClientId"`
+	TLS         config.TLS  `json:"tls"`
+	OIDC        config.OIDC `json:"oidc"`
+	RBAC        config.RBAC `json:"rbac"`
+	Limits      Limits      `json:"limits"`
+	Instances   []Instance  `json:"instances"`
 }
 
 // Listen addresses; Health serves GET /healthz and /readyz and is off when empty.
@@ -177,6 +179,9 @@ func (c *Config) Validate() error {
 	req(c.RBAC.Dir, "rbac.dir")
 	if len(c.OIDC.AllowedClients) == 0 {
 		add("oidc.allowedClients must list the clients whose tokens chauth accepts")
+	}
+	if c.CLIClientID != "" && !slices.Contains(c.OIDC.AllowedClients, c.CLIClientID) {
+		add("cliClientId %q must be listed in oidc.allowedClients", c.CLIClientID)
 	}
 	for name, addr := range map[string]string{"listen.native": c.Listen.Native, "listen.http": c.Listen.HTTP} {
 		if _, _, err := net.SplitHostPort(addr); err != nil {

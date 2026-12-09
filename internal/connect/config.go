@@ -1,16 +1,21 @@
 package connect
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/LucStr/chauth/internal/chapi"
 )
 
 // File is connect.yaml.
@@ -147,4 +152,83 @@ func (f *File) Validate() error {
 // KeychainKey names an environment's refresh token in the OS keychain.
 func KeychainKey(name string, t TokenConfig) string {
 	return "env/" + name + " " + t.Issuer + " " + t.ClientID
+}
+
+// Save writes connect.yaml through a temporary file, readable by the owner only.
+func (f *File) Save(path string) error {
+	b, err := yaml.Marshal(f)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".connect-*.yaml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// AddOptions are the flags of `chauth env add`.
+type AddOptions struct {
+	CA    string
+	Write bool
+	Force bool
+}
+
+// AddEnv writes environment name from serve's discovery as a browser login with one consent row on
+// every database; an environment whose token source or issuer would change is refused without Force.
+func AddEnv(f *File, name string, d *chapi.Discovery, o AddOptions) error {
+	if name == "" || strings.Contains(name, "/") {
+		return fmt.Errorf("environment name %q must be non-empty without '/'", name)
+	}
+	if d.CLIClientID == "" || d.Issuer == "" || d.Native == "" || d.HTTP == "" {
+		return errors.New("the server's discovery has no cli_client_id, issuer, native or http address; ask whoever runs chauth to set cliClientId, or write connect.yaml by hand")
+	}
+	if old := f.Environments[name]; old != nil && !o.Force {
+		switch {
+		case old.Token.File != "":
+			return fmt.Errorf("environment %s reads its token from %s; use --force to switch it to a browser login", name, old.Token.File)
+		case old.Token.Issuer != d.Issuer:
+			return fmt.Errorf("environment %s is pinned to issuer %s but the server now names %s; use --force if that is expected", name, old.Token.Issuer, d.Issuer)
+		}
+	}
+	e := &EnvConfig{
+		Server: d.Native, HTTPServer: d.HTTP, ServerCA: o.CA,
+		Token: TokenConfig{Login: "browser", Issuer: d.Issuer, ClientID: d.CLIClientID, Resource: d.Audience, AuthorizationDetails: json.RawMessage(BuildAuthorizationDetails(d, o.Write))},
+	}
+	if err := (&File{Environments: map[string]*EnvConfig{name: e}}).Validate(); err != nil {
+		return fmt.Errorf("the server's discovery: %w", err)
+	}
+	if f.Environments == nil {
+		f.Environments = map[string]*EnvConfig{}
+	}
+	f.Environments[name] = e
+	return nil
+}
+
+// RemoveEnv drops environment name and the listeners bound to it.
+func (f *File) RemoveEnv(name string) {
+	delete(f.Environments, name)
+	f.Listeners = slices.DeleteFunc(f.Listeners, func(l Listener) bool { return l.Env == name })
+}
+
+// BuildAuthorizationDetails is the authorization_details a login asks for: one row on every database
+// of d's audience, read or write.
+func BuildAuthorizationDetails(d *chapi.Discovery, write bool) string {
+	typ, action := cmp.Or(d.DetailsType, "clickhouse"), "read"
+	if write {
+		action = "write"
+	}
+	b, _ := json.Marshal([]map[string]any{{"type": typ, "locations": []string{d.Audience}, "identifier": "*", "actions": []string{action}}})
+	return string(b)
 }

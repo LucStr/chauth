@@ -308,7 +308,7 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 	}
 	d := chapi.Discovery{
 		Native: joinHostPort(host, s.cfg.Listen.Native), HTTP: "https://" + joinHostPort(host, s.cfg.Listen.HTTP),
-		Issuer: s.cfg.OIDC.Issuer, Audience: s.cfg.OIDC.Audience,
+		Issuer: s.cfg.OIDC.Issuer, Audience: s.cfg.OIDC.Audience, CLIClientID: s.cfg.CLIClientID,
 		DetailsType: s.cfg.OIDC.DetailsType,
 		AccessHelp:  s.cfg.AccessHelp, Instances: []chapi.Instance{},
 	}

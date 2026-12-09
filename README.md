@@ -48,11 +48,13 @@ Clients can also skip the connector and send the token directly, as in the examp
 
 ## Quickstart: on a laptop
 
-1. Get a `connect.yaml` for your deployment (from whoever runs chauth) into
-   `~/.config/chauth/connect.yaml` (macOS: `~/Library/Application Support/chauth/connect.yaml`), or
-   point `$CHAUTH_CONFIG` or `--config` at it. Example: [`examples/connect.yaml`](examples/connect.yaml).
-2. `chauth login prod` opens the browser, stores the refresh token in the OS keychain and lists what
-   you can reach. `chauth ls [env]` lists it again.
+1. `chauth env add prod chauth.example.com` writes the environment into
+   `~/.config/chauth/connect.yaml` (macOS: `~/Library/Application Support/chauth/connect.yaml`) from
+   the server's discovery (`--write` for write consent, `--ca` for a private CA), opens the browser,
+   stores the refresh token in the OS keychain and lists what you can reach. `chauth ls [env]` lists it
+   again, `chauth login prod` logs in afresh. `$CHAUTH_CONFIG` or `--config` pick another file; to
+   write it by hand see [`examples/connect.yaml`](examples/connect.yaml).
+2. `chauth env list` shows the environments; `chauth env remove <name>` drops one.
 3. `chauth connect`, or `chauth service install` to run it at login (launchd on macOS, a systemd
    user unit on Linux; `chauth service uninstall` removes it).
 4. Connect with any client, no password:

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.0
+
+- `chauth env add <name> <host>` writes an environment into `connect.yaml` from the server's
+  discovery, then logs in; `chauth env list` and `chauth env remove <name>` list and drop them.
+- serve's `cliClientId` names the public client people log in with; discovery publishes it as
+  `cli_client_id`. Set it before people run `chauth env add`, which refuses a server without it.
+- Upgrade: v0.4.0 serve refuses the unknown `cliClientId` key, so upgrade every replica before
+  setting it, and remove it before rolling back.
+
 ## v0.4.0
 
 - Breaking: RFC 9396 rows decide access at every level ([ADR 0009](docs/adr/0009-rar-rows-decide-access.md)),

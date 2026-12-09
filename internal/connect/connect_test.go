@@ -11,9 +11,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/LucStr/chauth/internal/chapi"
 )
 
 func jwtExpiring(exp time.Time) string {
@@ -239,4 +242,79 @@ func TestTokenWithoutLogin(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestAddEnv(t *testing.T) {
+	d := &chapi.Discovery{Native: "ch.example.com:9440", HTTP: "https://ch.example.com:8443", Issuer: "https://auth.example.com/",
+		Audience: "https://ch.example.com", CLIClientID: "cli"}
+	tests := []struct {
+		name    string
+		old     *EnvConfig
+		d       chapi.Discovery
+		o       AddOptions
+		details string
+		err     string
+	}{
+		{"new, read, type defaults to clickhouse", nil, *d, AddOptions{},
+			`[{"actions":["read"],"identifier":"*","locations":["https://ch.example.com"],"type":"clickhouse"}]`, ""},
+		{"write with the server's type", nil, chapi.Discovery{Native: d.Native, HTTP: d.HTTP, Issuer: d.Issuer, Audience: d.Audience, CLIClientID: "cli", DetailsType: "ch"}, AddOptions{Write: true, CA: "ca.pem"},
+			`[{"actions":["write"],"identifier":"*","locations":["https://ch.example.com"],"type":"ch"}]`, ""},
+		{"no cli client published", nil, chapi.Discovery{Native: d.Native, HTTP: d.HTTP, Issuer: d.Issuer}, AddOptions{}, "", "no cli_client_id"},
+		{"plain http address published", nil, chapi.Discovery{Native: d.Native, HTTP: "http://ch.example.com:8443", Issuer: d.Issuer, CLIClientID: "cli"}, AddOptions{}, "", "must be an https:// URL"},
+		{"same issuer replaces", &EnvConfig{Token: TokenConfig{Login: "browser", Issuer: d.Issuer}}, *d, AddOptions{},
+			`[{"actions":["read"],"identifier":"*","locations":["https://ch.example.com"],"type":"clickhouse"}]`, ""},
+		{"token file kept", &EnvConfig{Token: TokenConfig{File: "/run/tok"}}, *d, AddOptions{}, "", "reads its token from /run/tok"},
+		{"issuer changed", &EnvConfig{Token: TokenConfig{Login: "browser", Issuer: "https://other.example.com/"}}, *d, AddOptions{}, "", "pinned to issuer"},
+		{"issuer changed, forced", &EnvConfig{Token: TokenConfig{Login: "browser", Issuer: "https://other.example.com/"}}, *d, AddOptions{Force: true},
+			`[{"actions":["read"],"identifier":"*","locations":["https://ch.example.com"],"type":"clickhouse"}]`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &File{Listeners: []Listener{{Listen: "127.0.0.1:9001", Env: "prod"}}}
+			if tt.old != nil {
+				f.Environments = map[string]*EnvConfig{"prod": tt.old}
+			}
+			err := AddEnv(f, "prod", &tt.d, tt.o)
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.err) {
+					t.Fatalf("err %v, want %q", err, tt.err)
+				}
+				if f.Environments["prod"] != tt.old {
+					t.Fatal("a refused add changed the environment")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "chauth", "connect.yaml")
+			if err := f.Save(path); err != nil {
+				t.Fatal(err)
+			}
+			got, err := LoadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := got.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			e := got.Environments["prod"]
+			want := EnvConfig{Server: tt.d.Native, HTTPServer: tt.d.HTTP, ServerCA: tt.o.CA,
+				Token: TokenConfig{Login: "browser", Issuer: tt.d.Issuer, ClientID: "cli", Resource: tt.d.Audience}}
+			if string(e.Token.AuthorizationDetails) != tt.details {
+				t.Errorf("details %s, want %s", e.Token.AuthorizationDetails, tt.details)
+			}
+			e.Token.AuthorizationDetails = nil
+			if !reflect.DeepEqual(*e, want) || len(got.Listeners) != 1 {
+				t.Errorf("got %+v listeners %v, want %+v", *e, got.Listeners, want)
+			}
+			if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+				t.Errorf("mode %v", st.Mode())
+			}
+			got.RemoveEnv("prod")
+			if len(got.Environments) != 0 || len(got.Listeners) != 0 {
+				t.Errorf("after remove: %+v", got)
+			}
+		})
+	}
 }
