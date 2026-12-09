@@ -283,7 +283,8 @@ and its stored login forgotten, unless it reads a token file or names another is
 replaces it anyway); its listeners stay. It then logs in, unless `--no-login`. `chauth env list` lists
 the environments, `chauth env remove <name>` drops one with its listeners and stored login. The file
 is rewritten with mode `0600`, so comments in it are lost. A running `chauth connect` (or service)
-keeps the environments it started with; restart it after either command.
+keeps the environments and refresh tokens it started with, and can store the old login again: stop
+it before either command and start it afterwards.
 
 - `environments.<env>.server`: serve's native `host:port`; `httpServer`: serve's `https://` URL,
   which also answers `GET /.well-known/chauth` and `GET /v1/access` (used by `chauth ls`, see

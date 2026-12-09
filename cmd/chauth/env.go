@@ -48,7 +48,7 @@ func envCmd(args []string) error {
 				return err
 			}
 		}
-		return envAdd(f, cfgPath, pos[0], pos[1], *ca, connect.AddOptions{CA: *ca, Write: *write, Force: *force}, !*noLogin)
+		return envAdd(f, cfgPath, pos[0], pos[1], connect.AddOptions{CA: *ca, Write: *write, Force: *force}, !*noLogin)
 	case "list":
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tSERVER\tTOKEN")
@@ -80,11 +80,11 @@ func envCmd(args []string) error {
 	}
 }
 
-func envAdd(f *connect.File, cfgPath, name, host, ca string, o connect.AddOptions, login bool) error {
+func envAdd(f *connect.File, cfgPath, name, host string, o connect.AddOptions, login bool) error {
 	if _, _, err := net.SplitHostPort(host); err != nil {
 		host = net.JoinHostPort(host, defaultAPIPort)
 	}
-	d, err := chconnect.FetchDiscovery(context.Background(), cmp.Or(ca, f.ServerCA), "https://"+host)
+	d, err := chconnect.FetchDiscovery(context.Background(), cmp.Or(o.CA, f.ServerCA), "https://"+host)
 	if err != nil {
 		return err
 	}
