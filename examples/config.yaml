@@ -5,6 +5,7 @@ listen:
   http: ":8443"          # HTTPS: proxied ClickHouse HTTP, plus GET /.well-known/chauth and GET /v1/access
   health: ":8080"        # GET /healthz, /readyz; "" disables it
 accessHelp: "Ask for access at https://access.example.com."   # example (default none): appended to every no-binding denial
+cliClientId: example-cli         # example (default none): the public client `chauth env add` writes into connect.yaml
 
 tls:                                   # required: the certificate both listeners present
   certFile: /etc/chauth/tls/tls.crt

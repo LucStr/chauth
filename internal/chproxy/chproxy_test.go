@@ -108,10 +108,10 @@ func newHarness(t *testing.T, rules string, mutate func(*chconfig.Config)) *harn
 	t.Helper()
 	cfg := &chconfig.Config{
 		Listen:     chconfig.Listen{Native: "127.0.0.1:9440", HTTP: "127.0.0.1:8443"},
-		AccessHelp: "Ask in #data-access.",
-		TLS:        config.TLS{CertFile: shared.CertFile, KeyFile: shared.KeyFile},
-		OIDC:       config.OIDC{Issuer: shared.Issuer.URL(), Audience: chtest.Audience, AllowedClients: []string{chtest.Client, chtest.CLIClient}},
-		RBAC:       config.RBAC{Dir: "unused"},
+		AccessHelp: "Ask in #data-access.", CLIClientID: chtest.CLIClient,
+		TLS:  config.TLS{CertFile: shared.CertFile, KeyFile: shared.KeyFile},
+		OIDC: config.OIDC{Issuer: shared.Issuer.URL(), Audience: chtest.Audience, AllowedClients: []string{chtest.Client, chtest.CLIClient}},
+		RBAC: config.RBAC{Dir: "unused"},
 		Instances: []chconfig.Instance{{
 			Name: "main", Native: shared.Native, HTTP: "https://" + shared.HTTPS, CAFile: shared.CertFile, TLSServerName: "localhost",
 			Databases: []string{"core", "otel", "system"}, ReadOnlyDatabases: []string{"system"}, Roles: []string{"chauth_querylog_read"}, CredentialsFile: shared.CredFile,
@@ -738,7 +738,7 @@ func TestDiscoveryAndAccess(t *testing.T) {
 	if status := getJSON(t, h.url+"/.well-known/chauth", "", &d); status != 200 {
 		t.Fatal(status)
 	}
-	if d.Native != "localhost:9440" || d.HTTP != "https://localhost:8443" || d.Issuer != shared.Issuer.URL() || d.Audience != chtest.Audience ||
+	if d.Native != "localhost:9440" || d.HTTP != "https://localhost:8443" || d.Issuer != shared.Issuer.URL() || d.Audience != chtest.Audience || d.CLIClientID != chtest.CLIClient ||
 		d.DetailsType != "clickhouse" || len(d.Instances) != 1 || d.Instances[0].Roles[0] != "chauth_querylog_read" || d.AccessHelp == "" {
 		t.Errorf("discovery %+v", d)
 	}

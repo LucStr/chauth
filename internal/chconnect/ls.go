@@ -2,6 +2,7 @@ package chconnect
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,18 +24,15 @@ func (e *Env) Discovery(ctx context.Context) (*chapi.Discovery, error) {
 	return &d, getJSON(ctx, e.HTTP, e.api(chapi.DiscoveryPath), "", &d)
 }
 
-// BuildAuthorizationDetails is the authorization_details a login asks for: one row on every database
-// of d's audience, read or write.
-func BuildAuthorizationDetails(d *chapi.Discovery, write bool) string {
-	typ, action := d.DetailsType, "read"
-	if typ == "" {
-		typ = "clickhouse"
+// FetchDiscovery reads the discovery of the serve at apiURL, trusting ca instead of the system roots when set.
+func FetchDiscovery(ctx context.Context, ca, apiURL string) (*chapi.Discovery, error) {
+	roots, err := loadCA(ca)
+	if err != nil {
+		return nil, err
 	}
-	if write {
-		action = "write"
-	}
-	b, _ := json.Marshal([]map[string]any{{"type": typ, "locations": []string{d.Audience}, "identifier": "*", "actions": []string{action}}})
-	return string(b)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+	var d chapi.Discovery
+	return &d, getJSON(ctx, client, strings.TrimSuffix(apiURL, "/")+chapi.DiscoveryPath, "", &d)
 }
 
 // Access lists what this environment's token reaches.

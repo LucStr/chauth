@@ -28,6 +28,8 @@ type Discovery struct {
 	HTTP     string `json:"http"`
 	Issuer   string `json:"issuer"`
 	Audience string `json:"audience"`
+	// CLIClientID is the public client a person's browser login uses; empty when serve sets none.
+	CLIClientID string `json:"cli_client_id,omitempty"`
 	// DetailsType is the authorization_details type a connector asks for; empty means clickhouse.
 	DetailsType string     `json:"details_type,omitempty"`
 	Instances   []Instance `json:"instances"`

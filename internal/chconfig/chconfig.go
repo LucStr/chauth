@@ -28,12 +28,14 @@ const DefaultDatabase = "default"
 type Config struct {
 	Listen Listen `json:"listen"`
 	// AccessHelp is appended to every "no binding grants it" denial: where to ask for access.
-	AccessHelp string      `json:"accessHelp"`
-	TLS        config.TLS  `json:"tls"`
-	OIDC       config.OIDC `json:"oidc"`
-	RBAC       config.RBAC `json:"rbac"`
-	Limits     Limits      `json:"limits"`
-	Instances  []Instance  `json:"instances"`
+	AccessHelp string `json:"accessHelp"`
+	// CLIClientID is the public OIDC client people log in with; discovery publishes it for `chauth env add`.
+	CLIClientID string      `json:"cliClientId"`
+	TLS         config.TLS  `json:"tls"`
+	OIDC        config.OIDC `json:"oidc"`
+	RBAC        config.RBAC `json:"rbac"`
+	Limits      Limits      `json:"limits"`
+	Instances   []Instance  `json:"instances"`
 }
 
 // Listen addresses; Health serves GET /healthz and /readyz and is off when empty.

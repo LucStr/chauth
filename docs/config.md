@@ -21,6 +21,7 @@ chauth connect   # then: clickhouse-client -d prod/core, curl localhost:8123 --d
 | --- | --- | --- |
 | `listen.native` / `listen.http` / `listen.health` | `:9440` / `:8443` / `:8080` | native TLS, HTTPS, health (`""` disables health) |
 | `accessHelp` | none | appended to every "no binding grants it" denial: where to ask for access |
+| `cliClientId` | none | the public OIDC client people log in with; discovery publishes it, and `chauth env add` refuses a server without it |
 | `tls.certFile`, `tls.keyFile` | required | certificate of both listeners |
 | `oidc.issuer`, `oidc.audience` | required | token issuer and audience |
 | `oidc.allowedClients` | required, non-empty | clients whose tokens are accepted; startup fails when empty |
@@ -155,7 +156,7 @@ serve's HTTPS port answers four requests of its own; every other path is proxied
 ```json
 {"native": "chauth.example.com:9440", "http": "https://chauth.example.com:8443",
  "issuer": "https://auth.example.com/", "audience": "https://clickhouse.example.com",
- "details_type": "clickhouse",
+ "cli_client_id": "example-cli", "details_type": "clickhouse",
  "instances": [{"name": "main", "databases": ["core", "otel", "system"], "roles": ["chauth_querylog_read"]}],
  "access_help": "Ask for access at https://access.example.com."}
 ```
@@ -273,6 +274,15 @@ them only once their `VALID UNTIL` has passed.
 
 `chauth connect` reads `--config`, else `$CHAUTH_CONFIG`, else `<user config dir>/chauth/connect.yaml`;
 example: [`examples/connect.yaml`](../examples/connect.yaml).
+
+`chauth env add <name> <host[:port]>` (port `8443` when left out) reads the server's discovery and
+writes environment `<name>`: `server`, `httpServer`, and a browser login with the discovery's issuer,
+`cli_client_id`, audience as `resource`, and one `*` row at read (`--write`: write). `--ca` sets the
+environment's `serverCA` and is trusted for the discovery request. An existing environment is replaced,
+and its stored login forgotten, unless it reads a token file or names another issuer (`--force`
+replaces it anyway); its listeners stay. It then logs in, unless `--no-login`. `chauth env list` lists
+the environments, `chauth env remove <name>` drops one with its listeners and stored login. The file
+is rewritten with mode `0600`, so comments in it are lost.
 
 - `environments.<env>.server`: serve's native `host:port`; `httpServer`: serve's `https://` URL,
   which also answers `GET /.well-known/chauth` and `GET /v1/access` (used by `chauth ls`, see
