@@ -32,6 +32,7 @@ func TestEnvCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "chauth", "connect.yaml")
+	t.Chdir(dir)
 	prev := keychain
 	t.Cleanup(func() { keychain = prev })
 	store := memStore{}
@@ -46,7 +47,7 @@ func TestEnvCommands(t *testing.T) {
 		write   bool
 		forgets bool
 	}{
-		{[]string{"add", "prod", host, "--ca", ca, "--no-login", "--config", cfg}, "", 1, false, false},
+		{[]string{"add", "prod", host, "--ca", "ca.pem", "--no-login", "--config", cfg}, "", 1, false, false},
 		{[]string{"add", "prod", host, "--write", "--ca", ca, "--no-login", "--config", cfg}, "", 1, true, true},
 		{[]string{"add", "bad/name", host, "--ca", ca, "--no-login", "--config", cfg}, "must be non-empty without '/'", 1, true, false},
 		{[]string{"list", "--config", cfg}, "", 1, true, false},

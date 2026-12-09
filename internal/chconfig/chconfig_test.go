@@ -44,6 +44,7 @@ func TestValidate(t *testing.T) {
 	}{
 		{"valid with defaults", func(*Config) {}, ""},
 		{"no allowed clients", func(c *Config) { c.OIDC.AllowedClients = nil }, "oidc.allowedClients must list"},
+		{"cli client not allowed", func(c *Config) { c.CLIClientID = "other-cli" }, `cliClientId "other-cli" must be listed`},
 		{"lease longer than connection age", func(c *Config) { c.Limits.MaxConnectionAge = 3600e9; c.Limits.LeaseDuration = 7200e9 }, "leaseDuration must not exceed"},
 		{"plain http upstream", func(c *Config) { c.Instances[0].HTTP = "http://ch:8123" }, "must be an https:// URL"},
 		{"insecure tls mode", func(c *Config) { c.Instances[0].TLSMode = "require" }, "tlsMode must be verify-full or verify-ca"},

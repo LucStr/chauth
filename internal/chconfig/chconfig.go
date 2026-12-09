@@ -180,6 +180,9 @@ func (c *Config) Validate() error {
 	if len(c.OIDC.AllowedClients) == 0 {
 		add("oidc.allowedClients must list the clients whose tokens chauth accepts")
 	}
+	if c.CLIClientID != "" && !slices.Contains(c.OIDC.AllowedClients, c.CLIClientID) {
+		add("cliClientId %q must be listed in oidc.allowedClients", c.CLIClientID)
+	}
 	for name, addr := range map[string]string{"listen.native": c.Listen.Native, "listen.http": c.Listen.HTTP} {
 		if _, _, err := net.SplitHostPort(addr); err != nil {
 			add("%s %q must be host:port", name, addr)

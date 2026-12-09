@@ -21,7 +21,7 @@ chauth connect   # then: clickhouse-client -d prod/core, curl localhost:8123 --d
 | --- | --- | --- |
 | `listen.native` / `listen.http` / `listen.health` | `:9440` / `:8443` / `:8080` | native TLS, HTTPS, health (`""` disables health) |
 | `accessHelp` | none | appended to every "no binding grants it" denial: where to ask for access |
-| `cliClientId` | none | the public OIDC client people log in with; discovery publishes it, and `chauth env add` refuses a server without it |
+| `cliClientId` | none | the public OIDC client people log in with, listed in `oidc.allowedClients`; discovery publishes it, and `chauth env add` refuses a server without it |
 | `tls.certFile`, `tls.keyFile` | required | certificate of both listeners |
 | `oidc.issuer`, `oidc.audience` | required | token issuer and audience |
 | `oidc.allowedClients` | required, non-empty | clients whose tokens are accepted; startup fails when empty |
@@ -282,7 +282,8 @@ environment's `serverCA` and is trusted for the discovery request. An existing e
 and its stored login forgotten, unless it reads a token file or names another issuer (`--force`
 replaces it anyway); its listeners stay. It then logs in, unless `--no-login`. `chauth env list` lists
 the environments, `chauth env remove <name>` drops one with its listeners and stored login. The file
-is rewritten with mode `0600`, so comments in it are lost.
+is rewritten with mode `0600`, so comments in it are lost. A running `chauth connect` (or service)
+keeps the environments it started with; restart it after either command.
 
 - `environments.<env>.server`: serve's native `host:port`; `httpServer`: serve's `https://` URL,
   which also answers `GET /.well-known/chauth` and `GET /v1/access` (used by `chauth ls`, see

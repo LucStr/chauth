@@ -260,6 +260,7 @@ func TestAddEnv(t *testing.T) {
 		{"write with the server's type", nil, chapi.Discovery{Native: d.Native, HTTP: d.HTTP, Issuer: d.Issuer, Audience: d.Audience, CLIClientID: "cli", DetailsType: "ch"}, AddOptions{Write: true, CA: "ca.pem"},
 			`[{"actions":["write"],"identifier":"*","locations":["https://ch.example.com"],"type":"ch"}]`, ""},
 		{"no cli client published", nil, chapi.Discovery{Native: d.Native, HTTP: d.HTTP, Issuer: d.Issuer}, AddOptions{}, "", "no cli_client_id"},
+		{"plain http address published", nil, chapi.Discovery{Native: d.Native, HTTP: "http://ch.example.com:8443", Issuer: d.Issuer, CLIClientID: "cli"}, AddOptions{}, "", "must be an https:// URL"},
 		{"same issuer replaces", &EnvConfig{Token: TokenConfig{Login: "browser", Issuer: d.Issuer}}, *d, AddOptions{},
 			`[{"actions":["read"],"identifier":"*","locations":["https://ch.example.com"],"type":"clickhouse"}]`, ""},
 		{"token file kept", &EnvConfig{Token: TokenConfig{File: "/run/tok"}}, *d, AddOptions{}, "", "reads its token from /run/tok"},

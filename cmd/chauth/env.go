@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 
@@ -41,12 +42,21 @@ func envCmd(args []string) error {
 		if len(pos) != 2 {
 			return fmt.Errorf("%s", envUsage)
 		}
+		// connect and the service run from other directories, so a relative CA path would not resolve there.
+		if *ca != "" {
+			if *ca, err = filepath.Abs(*ca); err != nil {
+				return err
+			}
+		}
 		return envAdd(f, cfgPath, pos[0], pos[1], *ca, connect.AddOptions{CA: *ca, Write: *write, Force: *force}, !*noLogin)
 	case "list":
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tSERVER\tTOKEN")
 		for _, name := range f.EnvNames() {
 			e := f.Environments[name]
+			if e == nil {
+				continue
+			}
 			tok := "browser " + e.Token.Issuer
 			if e.Token.File != "" {
 				tok = "file " + e.Token.File
@@ -58,9 +68,13 @@ func envCmd(args []string) error {
 		if len(pos) != 1 || f.Environments[pos[0]] == nil {
 			return fmt.Errorf("usage: chauth env remove <name>; environments: %s", strings.Join(f.EnvNames(), ", "))
 		}
-		forgetLogin(pos[0], f.Environments[pos[0]].Token)
+		t := f.Environments[pos[0]].Token
 		f.RemoveEnv(pos[0])
-		return f.Save(cfgPath)
+		if err := f.Save(cfgPath); err != nil {
+			return err
+		}
+		forgetLogin(pos[0], t)
+		return nil
 	default:
 		return fmt.Errorf("%s", envUsage)
 	}
@@ -78,14 +92,14 @@ func envAdd(f *connect.File, cfgPath, name, host, ca string, o connect.AddOption
 	if err := connect.AddEnv(f, name, d, o); err != nil {
 		return err
 	}
-	// The stored refresh token keeps its old grant, so a replaced environment must log in afresh.
-	if old != nil && old.Token.Login != "" {
-		forgetLogin(name, old.Token)
-	}
 	if err := f.Save(cfgPath); err != nil {
 		return err
 	}
-	fmt.Printf("environment %s → %s, issuer %s, written to %s\n", name, d.Native, d.Issuer, cfgPath)
+	// The stored refresh token keeps its old grant, so a replaced environment must log in afresh.
+	if old != nil {
+		forgetLogin(name, old.Token)
+	}
+	fmt.Printf("environment %s → %s and %s, issuer %s, written to %s\n", name, d.Native, d.HTTP, d.Issuer, cfgPath)
 	if !login {
 		return nil
 	}

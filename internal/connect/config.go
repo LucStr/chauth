@@ -163,11 +163,19 @@ func (f *File) Save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".connect-*.yaml")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // AddOptions are the flags of `chauth env add`.
@@ -194,13 +202,17 @@ func AddEnv(f *File, name string, d *chapi.Discovery, o AddOptions) error {
 			return fmt.Errorf("environment %s is pinned to issuer %s but the server now names %s; use --force if that is expected", name, old.Token.Issuer, d.Issuer)
 		}
 	}
-	if f.Environments == nil {
-		f.Environments = map[string]*EnvConfig{}
-	}
-	f.Environments[name] = &EnvConfig{
+	e := &EnvConfig{
 		Server: d.Native, HTTPServer: d.HTTP, ServerCA: o.CA,
 		Token: TokenConfig{Login: "browser", Issuer: d.Issuer, ClientID: d.CLIClientID, Resource: d.Audience, AuthorizationDetails: json.RawMessage(BuildAuthorizationDetails(d, o.Write))},
 	}
+	if err := (&File{Environments: map[string]*EnvConfig{name: e}}).Validate(); err != nil {
+		return fmt.Errorf("the server's discovery: %w", err)
+	}
+	if f.Environments == nil {
+		f.Environments = map[string]*EnvConfig{}
+	}
+	f.Environments[name] = e
 	return nil
 }
 

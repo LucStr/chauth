@@ -6,6 +6,8 @@
   discovery, then logs in; `chauth env list` and `chauth env remove <name>` list and drop them.
 - serve's `cliClientId` names the public client people log in with; discovery publishes it as
   `cli_client_id`. Set it before people run `chauth env add`, which refuses a server without it.
+- Upgrade: v0.4.0 serve refuses the unknown `cliClientId` key, so upgrade every replica before
+  setting it, and remove it before rolling back.
 
 ## v0.4.0
 
