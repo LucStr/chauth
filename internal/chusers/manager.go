@@ -250,9 +250,13 @@ func (m *Manager) release(e *entry) {
 	m.forget(e)
 	drop := done && e.err == nil && !e.dropped
 	e.dropped = true
+	reason := "last connection closed"
+	if m.closed {
+		reason = "shutdown"
+	}
 	m.mu.Unlock()
 	if drop {
-		m.drop(context.Background(), e.name)
+		m.drop(context.Background(), e.name, reason)
 	}
 }
 
@@ -265,7 +269,7 @@ func (m *Manager) dropIdle(e *entry) {
 	m.forget(e)
 	e.dropped = true
 	m.mu.Unlock()
-	m.drop(context.Background(), e.name)
+	m.drop(context.Background(), e.name, "idle")
 }
 
 // forget removes e from the maps; m.mu must be held.
@@ -299,6 +303,7 @@ func (m *Manager) create(ctx context.Context, e *entry, k Key) error {
 	if !e.selfTest {
 		m.created.Add(ctx, 1)
 		m.live.Add(ctx, 1)
+		m.opts.Log.Info("temp user created", "temp_user", e.name, "sub", k.Subject, "user", k.Email, "level", k.Level.String(), "roles", k.Roles)
 	}
 	var err error
 	if len(k.Roles) > 0 {
@@ -329,7 +334,7 @@ func (m *Manager) create(ctx context.Context, e *entry, k Key) error {
 // dropEntry drops e; a self-test user is left out of the metrics and retries of people's users.
 func (m *Manager) dropEntry(ctx context.Context, e *entry) error {
 	if !e.selfTest {
-		return m.drop(ctx, e.name)
+		return m.drop(ctx, e.name, "create failed")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -353,7 +358,7 @@ func (m *Manager) probe(ctx context.Context, e *entry) error {
 	}
 }
 
-func (m *Manager) drop(ctx context.Context, name string) error {
+func (m *Manager) drop(ctx context.Context, name, reason string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := m.admin.Exec(ctx, "DROP USER IF EXISTS "+Ident(name)); err != nil {
@@ -366,6 +371,7 @@ func (m *Manager) drop(ctx context.Context, name string) error {
 	}
 	m.dropped.Add(ctx, 1)
 	m.live.Add(ctx, -1)
+	m.opts.Log.Info("temp user dropped", "temp_user", name, "reason", reason)
 	m.mu.Lock()
 	delete(m.retry, name)
 	m.mu.Unlock()
@@ -450,12 +456,13 @@ func (m *Manager) Sweep(ctx context.Context) (int, error) {
 		}
 		m.mu.Unlock()
 		if own {
-			m.drop(ctx, name)
+			m.drop(ctx, name, "sweep: expired")
 		} else if err := m.admin.Exec(ctx, "DROP USER IF EXISTS "+Ident(name)); err != nil {
 			m.opts.Log.Error("sweep: temp user not dropped", "temp_user", name, "error", err)
 			continue
 		} else {
 			m.dropped.Add(ctx, 1)
+			m.opts.Log.Info("temp user dropped", "temp_user", name, "reason", "sweep: expired")
 		}
 		n++
 	}
@@ -502,7 +509,7 @@ func (m *Manager) Close(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	for _, name := range names {
-		m.drop(ctx, name)
+		m.drop(ctx, name, "shutdown")
 	}
 }
 

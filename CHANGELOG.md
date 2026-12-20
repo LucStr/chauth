@@ -2,6 +2,9 @@
 
 ## v0.5.0
 
+- Audit: each temp user logs a `temp user created` line (`temp_user`, `sub`, `user`, `level`, `roles`)
+  and a `temp user dropped` line (`temp_user`, `reason`: `last connection closed`, `idle`, `create failed`,
+  `sweep: expired` or `shutdown`). Self-test users are not logged.
 - `chauth env add <name> <host>` writes an environment into `connect.yaml` from the server's
   discovery, then logs in; `chauth env list` and `chauth env remove <name>` list and drop them.
 - serve's `cliClientId` names the public client people log in with; discovery publishes it as
