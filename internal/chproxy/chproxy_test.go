@@ -335,6 +335,10 @@ func TestAudit(t *testing.T) {
 		end["bytes_out"].(float64) <= 0 || end["duration_ms"] == nil || !strings.HasPrefix(end["temp_user"].(string), "chauth_tmp_") {
 		t.Errorf("disconnect line %v", end)
 	}
+	if created := h.audit.all("temp user created"); len(created) != 1 || created[0]["temp_user"] != end["temp_user"] ||
+		created[0]["user"] != chtest.User || created[0]["level"] != "read" {
+		t.Errorf("temp user created lines %v", created)
+	}
 	lines := h.audit.all("connect")
 	if len(lines) != 3 {
 		t.Fatalf("%d connect lines, want 3: %v", len(lines), lines)
@@ -780,7 +784,7 @@ func getJSON(t *testing.T, url, tok string, v any) int {
 	return resp.StatusCode
 }
 
-// auditLog keeps the connect, disconnect and instance readiness lines of the server's JSON log.
+// auditLog keeps the connect, disconnect, temp user and instance readiness lines of the server's JSON log.
 type auditLog struct {
 	mu    sync.Mutex
 	lines []map[string]any
@@ -788,7 +792,7 @@ type auditLog struct {
 
 func (l *auditLog) Write(p []byte) (int, error) {
 	var line map[string]any
-	if json.Unmarshal(p, &line) == nil && (line["msg"] == "connect" || line["msg"] == "disconnect" || strings.HasPrefix(fmt.Sprint(line["msg"]), "instance ")) {
+	if json.Unmarshal(p, &line) == nil && (line["msg"] == "connect" || line["msg"] == "disconnect" || strings.HasPrefix(fmt.Sprint(line["msg"]), "instance ") || strings.HasPrefix(fmt.Sprint(line["msg"]), "temp user ")) {
 		l.mu.Lock()
 		l.lines = append(l.lines, line)
 		l.mu.Unlock()

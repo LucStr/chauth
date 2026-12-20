@@ -93,7 +93,8 @@ token lists what that token reaches, `GET /v1/tables?db=<db>` lists a database's
 estimates for a token that reaches it, and `GET /ping` answers `Ok.` without a token
 ([shapes](docs/config.md#discovery-and-access)). Every native connection logs a `connect` line when
 it is decided and a `disconnect` line with its duration and bytes when it closes; every HTTP request
-logs one `connect` line when it ends. With the
+logs one `connect` line when it ends. Each temp user logs `temp user created` and `temp user dropped`
+with its reason. With the
 standard `OTEL_EXPORTER_OTLP_*` variables set, spans, metrics and logs go out over OTLP with
 `service.name=chauth`; every log line also goes to stdout as JSON.
 
