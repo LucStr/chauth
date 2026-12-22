@@ -137,7 +137,7 @@ an instance turns not ready only after 3 failed checks in a row, retried 1 s apa
 with backoff up to 5 s; one passing check makes it ready again at once, and open connections and
 running queries are never touched. Each change logs once: `instance ready` with the roles, or
 `instance not ready` with `failures` and the last failure's `step` (`admin login`, `sweep`, `self-test: create temp user`,
-`self-test: grant roles to temp user`, `self-test: grant tables to temp user`, `read role grants`, `self-test: first login of temp user`, `self-test: drop temp
+`self-test: grant tables to temp user`, `read role grants`, `self-test: first login of temp user`, `self-test: drop temp
 user`) and ClickHouse's `error`. A login failure (516) means the password, the `HOST IP` or a replica
 the user has not reached within 10 s. The metrics `chauth.selftest.ok` (1 or 0) and
 `chauth.selftest.time` (Unix seconds) per `chauth.instance` hold the last result, and
