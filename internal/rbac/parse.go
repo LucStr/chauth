@@ -161,8 +161,16 @@ func (p *parser) fields(n *yaml.Node, path string, allowed ...string) map[string
 	out := map[string]*yaml.Node{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind != yaml.ScalarNode {
+			p.errorf(k, "%s has a key that is not a plain string", path)
+			continue
+		}
 		if !slices.Contains(allowed, k.Value) {
 			p.errorf(k, "unknown field %s.%s", path, k.Value)
+			continue
+		}
+		if _, twice := out[k.Value]; twice {
+			p.errorf(k, "%s.%s is given twice", path, k.Value)
 			continue
 		}
 		out[k.Value] = v
@@ -295,6 +303,11 @@ func (p *parser) rows(n *yaml.Node) []rar.Row {
 		}
 		var names []string
 		for _, v := range a.Content {
+			// An alias node's Value is its anchor's name, not what it stands for.
+			if v.Kind != yaml.ScalarNode {
+				p.errorf(v, "spec.rows[].actions must be plain strings")
+				continue
+			}
 			names = append(names, v.Value)
 		}
 		row, err := rar.ClickHouse.NewRow(id, names)

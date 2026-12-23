@@ -125,6 +125,11 @@ spec:
   subjects:
     - {kind: ServiceAccount, name: a}
 `, instances, []string{"a.yaml:4: spec.roles[].level must be read or write", "a.yaml:12: spec.subjects[].kind must be User or Group"}, nil},
+		{"alias for an action", header + "kind: ChRole\nmetadata: {name: &read read}\nspec: {rows: [{identifier: 'core/*', actions: [*read]}]}\n", instances, []string{"a.yaml:4: spec.rows[].actions must be plain strings"}, nil},
+		{"alias for a key", header + "kind: ChRole\nmetadata: {name: &rows rows}\nspec: {*rows : []}\n", instances, []string{"a.yaml:4: spec has a key that is not a plain string", "a.yaml:4: spec.rows is required"}, nil},
+		{"alias for a name", header + "kind: ChRoleBinding\nmetadata: {name: &admin x}\nspec: {roleRef: {kind: ChRole, name: *admin}, subjects: [{kind: User, name: *admin}]}\n", instances, []string{"spec.roleRef.name must be a non-empty string", "spec.subjects[].name must be a non-empty string"}, nil},
+		{"field given twice", header + "kind: ChRole\nmetadata: {name: x}\nspec:\n  rows: []\n  rows: [{identifier: '*', actions: [write]}]\n", instances, []string{"a.yaml:6: spec.rows is given twice"}, nil},
+		{"names that YAML reads as numbers", header + "kind: ChRole\nmetadata: {name: 2024}\nspec: {rows: []}\n---\n" + header + "kind: ChRoleBinding\nmetadata: {name: b}\nspec: {roleRef: {kind: ChRole, name: 2024}, subjects: [{kind: User, name: 1234}]}\n", instances, nil, nil},
 		{"empty file", "", instances, []string{"a.yaml:1: file has no ChRole or ChRoleBinding"}, nil},
 		{"file with only comments", "# bindings go here\n---\n", instances, []string{"a.yaml:1: file has no ChRole or ChRoleBinding"}, nil},
 		{"broken YAML", header + "kind: ChRole\nmetadata: {name: x\n", instances, []string{"a.yaml:2: yaml: line 2:"}, nil},
