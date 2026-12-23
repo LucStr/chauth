@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LucStr/chauth/internal/config"
 )
 
 // loginMu lets one browser login hold the callback port at a time, so a second environment's
@@ -21,9 +23,14 @@ import (
 var loginMu sync.Mutex
 
 // oidcClient bounds every issuer call, so a stalled issuer cannot hold a token fetch forever.
-var oidcClient = &http.Client{Timeout: 30 * time.Second}
+// It follows no redirect, whose target would get the login code or the refresh token unchecked.
+var oidcClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// errInvalidGrant is the issuer's answer that a refresh token is used up, revoked or expired.
+var errInvalidGrant = errors.New("invalid_grant")
 
 type discovery struct {
+	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 }
@@ -37,6 +44,9 @@ type tokenResponse struct {
 }
 
 func discover(ctx context.Context, issuer string) (*discovery, error) {
+	if err := config.CheckIssuerURL(issuer); err != nil {
+		return nil, fmt.Errorf("oidc issuer: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(issuer, "/")+"/.well-known/openid-configuration", nil)
 	if err != nil {
 		return nil, err
@@ -53,8 +63,14 @@ func discover(ctx context.Context, issuer string) (*discovery, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
 		return nil, err
 	}
-	if d.AuthorizationEndpoint == "" || d.TokenEndpoint == "" {
-		return nil, errors.New("oidc discovery: missing authorization or token endpoint")
+	if strings.TrimSuffix(d.Issuer, "/") != strings.TrimSuffix(issuer, "/") {
+		return nil, fmt.Errorf("oidc discovery: the server calls itself %q, not %q", d.Issuer, issuer)
+	}
+	// The login code and the refresh token go to these addresses.
+	for name, u := range map[string]string{"authorization_endpoint": d.AuthorizationEndpoint, "token_endpoint": d.TokenEndpoint} {
+		if err := config.CheckIssuerURL(u); err != nil {
+			return nil, fmt.Errorf("oidc discovery: %s: %w", name, err)
+		}
 	}
 	return &d, nil
 }
@@ -86,10 +102,13 @@ func (c *Connector) login(ctx context.Context, d *discovery) (*tokenResponse, er
 			return
 		}
 		q := r.URL.Query()
+		// Any page can send the browser here, so a foreign answer does not end the login.
+		if q.Get("state") != state {
+			http.Error(w, "chauth: this answer belongs to another login", http.StatusBadRequest)
+			return
+		}
 		var res result
 		switch {
-		case q.Get("state") != state:
-			res.err = errors.New("login: state mismatch")
 		case q.Get("error") != "":
 			res.err = fmt.Errorf("login: %s: %s", q.Get("error"), q.Get("error_description"))
 		default:
@@ -170,6 +189,9 @@ func (c *Connector) tokenRequest(ctx context.Context, d *discovery, form url.Val
 	var t tokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
 		return nil, fmt.Errorf("token endpoint: %s", resp.Status)
+	}
+	if t.Error == "invalid_grant" {
+		return nil, fmt.Errorf("token endpoint: %w: %s", errInvalidGrant, t.ErrorDescription)
 	}
 	if t.Error != "" {
 		return nil, fmt.Errorf("token endpoint: %s: %s", t.Error, t.ErrorDescription)

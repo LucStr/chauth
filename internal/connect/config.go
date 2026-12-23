@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/LucStr/chauth/internal/chapi"
+	"github.com/LucStr/chauth/internal/config"
 )
 
 // File is connect.yaml.
@@ -117,6 +118,8 @@ func (f *File) Validate() error {
 		case t.Login == "browser":
 			if t.Issuer == "" || t.ClientID == "" {
 				errs = append(errs, fmt.Errorf("environment %s: a browser login needs issuer and clientId", name))
+			} else if err := config.CheckIssuerURL(t.Issuer); err != nil {
+				errs = append(errs, fmt.Errorf("environment %s: token.issuer: %w", name, err))
 			}
 			var rows []json.RawMessage
 			if t.AuthorizationDetails != nil && (json.Unmarshal(t.AuthorizationDetails, &rows) != nil || rows == nil) {
