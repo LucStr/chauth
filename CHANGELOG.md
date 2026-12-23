@@ -2,20 +2,26 @@
 
 ## Unreleased
 
-- Fix: rules files name every action, name and field in place. A YAML alias there and a field given
-  twice (also what a missing `---` between two objects gives) are now lint errors. Run `chauth lint` on
-  your rules before upgrading: a running serve keeps its last valid rules, but one that starts on refused
-  rules is not ready.
-- Fix: the keychain decides which login `chauth connect` uses, so `chauth login`, `logout` or `ls` in another
-  process takes effect at once and no longer ends the login. A token that could not be saved still lives in memory only.
-- Fix: only the issuer's `invalid_grant` asks for a new login. While the issuer cannot be reached,
-  connections fail with the reason and no browser opens. An explicit login never falls back to the
+- Breaking for rules files with YAML aliases: every action, name and field must be written in place, so
+  that a rule means what a reviewer reads. A field given twice (also what a missing `---` between two
+  objects gives) is refused too. Run `chauth lint` on your rules before upgrading: a running serve keeps
+  its last valid rules, but one that starts on refused rules is not ready.
+- Upgrade: people with `authorizationDetails` in `connect.yaml` log in once more. The stored login now
+  belongs to the details and scope it was made with, so no other config inherits it. The entry of an
+  older version stays in the keychain until you delete it.
+- Fix: the keychain decides which login `chauth connect` uses, so `chauth login`, `logout` or `ls` in
+  another process no longer ends the login. It applies when the current access token runs out. A token
+  that could not be saved still lives in memory only.
+- Fix: only the issuer's `invalid_grant` asks for a new login. Any other failed refresh is reported as a
+  network error (HTTP 502, code 210) and opens no browser. An explicit login never falls back to the
   stored one, and a callback that belongs to another login no longer ends it.
-- Fix: the issuer, its login and token addresses and its key set must use `https://`; plain http
-  works on a loopback address only. The connector also refuses a discovery document of another issuer and
-  follows no redirect of the issuer.
-- Fix: serve gives up on a silent issuer after 15 s and asks again, instead of waiting forever at the start.
-- Fix: a key set without a usable signing key counts as a failed fetch and no longer replaces working keys.
+- Fix: the issuer, its login and token addresses and its key set must use `https://`; plain http works
+  on a loopback address only. The connector also refuses a discovery document of another issuer, and a
+  token request follows no redirect.
+- Fix: serve gives up on a silent issuer after 15 s and asks again, instead of waiting forever at the
+  start.
+- Fix: an empty key set, or one without a usable signing key, counts as a failed fetch and no longer
+  replaces working keys.
 - Fix: `chauth service install` restarts a service that already runs, and `service uninstall` reports a
   service it cannot stop instead of removing its file.
 - Temp users name their person: `chauth_tmp_<person>_<sub8>_<nonce><rand6>`, for example

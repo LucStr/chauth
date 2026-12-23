@@ -285,7 +285,8 @@ the environments, `chauth env remove <name>` drops one with its listeners and st
 is rewritten with mode `0600`, so comments in it are lost. A running `chauth connect` (or service)
 keeps the environments it started with, and logs in again to one that is gone when a native client
 asks for it: stop it before either command and start it afterwards. `chauth login`, `logout` and `ls`
-need no restart: `connect` reads the keychain for every token and follows what they left there.
+need no restart: `connect` reads the keychain at every refresh, so what they left there applies once
+its current access token runs out. To cut it off at once, stop it.
 
 - `environments.<env>.server`: serve's native `host:port`; `httpServer`: serve's `https://` URL,
   which also answers `GET /.well-known/chauth` and `GET /v1/access` (used by `chauth ls`, see
@@ -293,7 +294,7 @@ need no restart: `connect` reads the keychain for every token and follows what t
   `serverCA`: a PEM file to trust instead of the system roots (also top-level for every environment).
 - `environments.<env>.token`: `login: browser` with `issuer`, `clientId`, `resource`, `scope`
   and `authorizationDetails`, the list sent as the `authorization_details` parameter of the login
-  (refresh token in the OS keychain under `chauth`, never on disk; without a working keychain `chauth connect` logs in at startup and keeps it in memory until it exits), or `file`, `field`, `statusFile` (re-read on
+  (refresh token in the OS keychain under `chauth`, one per environment, scope and details, never on disk; without a working keychain `chauth connect` logs in at startup and keeps it in memory until it exits), or `file`, `field`, `statusFile` (re-read on
   every connection; [ADR 0004](adr/0004-tokens-from-login-or-file.md)).
   Without `authorizationDetails` the environment's tokens reach read only; `chauth login <env>`
   prints the value to add, one row `{"type": <details_type>, "locations": [<audience>], "identifier":

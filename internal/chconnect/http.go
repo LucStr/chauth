@@ -91,6 +91,10 @@ func (c *Connector) HTTPHandler(env string) http.Handler {
 		tok, err := tokenWithoutLogin(r.Context(), e)
 		if err != nil {
 			c.log.Error("no token", "env", e.Name, "error", err)
+			if errors.Is(err, connect.ErrRefreshUnavailable) {
+				httpError(w, http.StatusBadGateway, chwire.CodeNetworkError, "chauth connect: "+err.Error())
+				return
+			}
 			httpError(w, http.StatusUnauthorized, chwire.CodeAccessDenied, err.Error())
 			return
 		}

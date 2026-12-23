@@ -657,3 +657,57 @@ func TestNativeHelloInTwoWrites(t *testing.T) {
 		t.Fatal("no Hello forwarded")
 	}
 }
+
+type failingToken struct{ err error }
+
+func (f failingToken) Token(context.Context) (string, error) { return "", f.err }
+
+// TestTokenErrors: a login that cannot be refreshed for now reads as a network error, not as a refused one.
+func TestTokenErrors(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	for _, tt := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{fmt.Errorf("%w: no route", connect.ErrRefreshUnavailable), http.StatusBadGateway, "210"},
+		{errors.New("token file missing"), http.StatusUnauthorized, "497"},
+	} {
+		c := New([]*Env{testEnv("prod", "127.0.0.1:1", srv, failingToken{tt.err})}, quiet)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8123/?database=prod/core", strings.NewReader("SELECT 1"))
+		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8123}))
+		c.HTTPHandler("").ServeHTTP(rec, req)
+		if got := rec.Header().Get("X-ClickHouse-Exception-Code"); rec.Code != tt.status || got != tt.code || !strings.Contains(rec.Body.String(), tt.err.Error()) {
+			t.Errorf("%v: HTTP %d, code %s: %s", tt.err, rec.Code, got, rec.Body)
+		}
+	}
+}
+
+// TestStartWithRevokedLogin: connect offers a revoked refresh token once, then logs in.
+func TestStartWithRevokedLogin(t *testing.T) {
+	refreshes, opened := 0, 0
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			refreshes++
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintf(w, `{"issuer":"http://%[1]s","authorization_endpoint":"http://%[1]s/authorize","token_endpoint":"http://%[1]s/token"}`, r.Host)
+	}))
+	defer issuer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	src := connect.New(connect.Options{Issuer: issuer.URL, ClientID: "cli", Store: revokedStore{},
+		OpenBrowser: func(string) error { opened++; cancel(); return nil }}, quiet)
+	New([]*Env{{Name: "prod", Tokens: src}}, quiet).LogInMissing(ctx)
+	if refreshes != 1 || opened != 1 {
+		t.Errorf("%d refreshes, %d browser logins; want 1 and 1", refreshes, opened)
+	}
+}
+
+type revokedStore struct{}
+
+func (revokedStore) Get(string) (string, error) { return "revoked", nil }
+func (revokedStore) Set(string, string) error   { return nil }
+func (revokedStore) Delete(string) error        { return nil }

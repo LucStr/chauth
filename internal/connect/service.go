@@ -50,21 +50,15 @@ func ServiceCommand(args []string, configPath func(string) string) error {
 			return err
 		}
 		domain := "gui/" + strconv.Itoa(os.Getuid())
-		_ = exec.Command("launchctl", "bootout", domain+"/"+serviceLabel).Run()
+		if err := stopAgent(domain + "/" + serviceLabel); err != nil {
+			return err
+		}
 		if err := run("launchctl", "bootstrap", domain, plist); err != nil {
 			return err
 		}
 		fmt.Printf("installed %s; logs in %s\n", plist, logFile)
 	case "darwin uninstall":
-		agent := "gui/" + strconv.Itoa(os.Getuid()) + "/" + serviceLabel
-		// launchctl cannot stop an agent that is not loaded, which is no failure.
-		err := run("launchctl", "print", agent)
-		if err == nil {
-			err = run("launchctl", "bootout", agent)
-		} else if strings.Contains(err.Error(), "Could not find service") {
-			err = nil
-		}
-		if err != nil {
+		if err := stopAgent("gui/" + strconv.Itoa(os.Getuid()) + "/" + serviceLabel); err != nil {
 			return err
 		}
 		return removeFile(filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist"))
@@ -99,6 +93,17 @@ func ServiceCommand(args []string, configPath func(string) string) error {
 		return fmt.Errorf("chauth service %s is not supported on %s", args[0], goos)
 	}
 	return nil
+}
+
+// stopAgent stops a launchd agent; one that is not loaded is no failure.
+func stopAgent(agent string) error {
+	if err := run("launchctl", "print", agent); err != nil {
+		if strings.Contains(err.Error(), "Could not find service") {
+			return nil
+		}
+		return err
+	}
+	return run("launchctl", "bootout", agent)
 }
 
 func launchdPlist(exe, cfg, logFile string) string {

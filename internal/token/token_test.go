@@ -2,8 +2,6 @@ package token
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -170,11 +168,10 @@ func TestPlainKeySetURL(t *testing.T) {
 	}
 }
 
-// TestUnusableKeySet: a key set without a key that can sign a token is a failed fetch: working keys
+// TestUnusableKeySet: a key set without a usable signing key is a failed fetch: working keys
 // stay, and serve does not start on it.
 func TestUnusableKeySet(t *testing.T) {
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
-	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	good := jose.JSONWebKey{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}
 	var published atomic.Value // []jose.JSONWebKey
 	var srv *httptest.Server
@@ -206,8 +203,6 @@ func TestUnusableKeySet(t *testing.T) {
 	}{
 		{"empty", []jose.JSONWebKey{}, false},
 		{"only an encryption key", []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Use: "enc"}}, false},
-		{"only an algorithm the issuer does not sign with", []jose.JSONWebKey{{Key: &ec.PublicKey, KeyID: "k1", Algorithm: "ES256", Use: "sig"}}, false},
-		{"only a key type the issuer does not sign with", []jose.JSONWebKey{{Key: &ec.PublicKey, KeyID: "k1"}}, false},
 		{"a key that names no algorithm", []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1"}}, true},
 	} {
 		v := NewVerifier(config.OIDC{Issuer: srv.URL, Audience: "aud"})

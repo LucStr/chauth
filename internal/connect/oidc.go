@@ -23,8 +23,10 @@ import (
 var loginMu sync.Mutex
 
 // oidcClient bounds every issuer call, so a stalled issuer cannot hold a token fetch forever.
-// It follows no redirect, whose target would get the login code or the refresh token unchecked.
-var oidcClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var oidcClient = &http.Client{Timeout: 30 * time.Second}
+
+// tokenClient follows no redirect, whose target would get the login code or the refresh token unchecked.
+var tokenClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // errInvalidGrant is the issuer's answer that a refresh token is used up, revoked or expired.
 var errInvalidGrant = errors.New("invalid_grant")
@@ -36,17 +38,13 @@ type discovery struct {
 }
 
 type tokenResponse struct {
-	AccessToken      string `json:"access_token"`
-	RefreshToken     string `json:"refresh_token"`
-	ExpiresIn        int    `json:"expires_in"`
-	Error            string `json:"error"`
-	ErrorDescription string `json:"error_description"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int    `json:"expires_in"`
+	Error        string `json:"error"`
 }
 
 func discover(ctx context.Context, issuer string) (*discovery, error) {
-	if err := config.CheckIssuerURL(issuer); err != nil {
-		return nil, fmt.Errorf("oidc issuer: %w", err)
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(issuer, "/")+"/.well-known/openid-configuration", nil)
 	if err != nil {
 		return nil, err
@@ -181,7 +179,7 @@ func (c *Connector) tokenRequest(ctx context.Context, d *discovery, form url.Val
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := oidcClient.Do(req)
+	resp, err := tokenClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -190,11 +188,12 @@ func (c *Connector) tokenRequest(ctx context.Context, d *discovery, form url.Val
 	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
 		return nil, fmt.Errorf("token endpoint: %s", resp.Status)
 	}
-	if t.Error == "invalid_grant" {
-		return nil, fmt.Errorf("token endpoint: %w: %s", errInvalidGrant, t.ErrorDescription)
+	if t.Error == "invalid_grant" && resp.StatusCode/100 == 4 {
+		return nil, fmt.Errorf("token endpoint: %s: %w", resp.Status, errInvalidGrant)
 	}
+	// error_description is left out: it is free text that reaches clients and logs, and may quote the request.
 	if t.Error != "" {
-		return nil, fmt.Errorf("token endpoint: %s: %s", t.Error, t.ErrorDescription)
+		return nil, fmt.Errorf("token endpoint: %s: %s", resp.Status, t.Error)
 	}
 	if resp.StatusCode != http.StatusOK || t.AccessToken == "" {
 		return nil, fmt.Errorf("token endpoint: %s without an access token", resp.Status)

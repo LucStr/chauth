@@ -214,22 +214,14 @@ func (c *Connector) LogInMissing(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		src, ok := c.envs[name].Tokens.(interface {
-			Token(context.Context) (string, error)
-			TokenWithoutLogin(context.Context) (string, error)
-		})
+		src, ok := c.envs[name].Tokens.(*connect.Connector)
 		if !ok {
 			continue
 		}
-		_, err := src.TokenWithoutLogin(ctx)
-		if errors.Is(err, connect.ErrLoginInProgress) {
-			continue
-		}
-		if errors.Is(err, connect.ErrLoginRequired) {
-			c.log.Info("not logged in; logging in", "env", name)
-			_, err = src.Token(ctx)
-		}
-		if err != nil && ctx.Err() == nil {
+		_, err := src.Token(ctx)
+		if errors.Is(err, connect.ErrRefreshUnavailable) {
+			c.log.Warn(fmt.Sprintf("%s: %v; the next request tries again", name, err), "env", name)
+		} else if err != nil && ctx.Err() == nil {
 			c.log.Warn(fmt.Sprintf("could not log in to %s: %v; restart chauth connect to try again (with a working keychain, chauth login %s also works)", name, err, name), "env", name)
 		}
 	}

@@ -76,7 +76,9 @@ type Connector struct {
 	// saved is the refresh token Store holds as far as this process knows. unsaved is a newer one that
 	// Store refused, so this is its only copy.
 	saved, unsaved string
-	storeWarned    bool
+	// known is false until saved was read from or written to Store.
+	known       bool
+	storeWarned bool
 	// loggingIn is read without mu: a browser login holds mu for minutes.
 	loggingIn atomic.Bool
 }
@@ -104,6 +106,9 @@ var ErrLoginRequired = errors.New("browser login required")
 // ErrLoginInProgress is returned by TokenWithoutLogin while a browser login is running.
 var ErrLoginInProgress = errors.New("browser login in progress")
 
+// ErrRefreshUnavailable means the stored login could not be refreshed for now; a later try may work.
+var ErrRefreshUnavailable = errors.New("the stored login cannot be refreshed right now")
+
 // Token returns a database token valid for at least accessMargin, refreshing or logging in as needed.
 func (c *Connector) Token(ctx context.Context) (string, error) {
 	c.mu.Lock()
@@ -130,20 +135,21 @@ func (c *Connector) TokenWithoutLogin(ctx context.Context) (string, error) {
 
 // token needs c.mu held.
 func (c *Connector) token(ctx context.Context, interactive bool) (string, error) {
+	if c.access != "" && time.Until(c.accessExp) > accessMargin {
+		return c.access, nil
+	}
 	// Another round follows when another process changed the stored token during a refresh.
 	for range 3 {
 		c.observe()
-		if c.access != "" && time.Until(c.accessExp) > accessMargin {
-			return c.access, nil
-		}
 		refreshToken := cmp.Or(c.unsaved, c.saved)
 		if refreshToken == "" {
 			break
 		}
-		if err := c.discover(ctx); err != nil {
-			return "", err
+		var tok *tokenResponse
+		err := c.discover(ctx)
+		if err == nil {
+			tok, err = c.refresh(ctx, c.disc, refreshToken)
 		}
-		tok, err := c.refresh(ctx, c.disc, refreshToken)
 		if errors.Is(err, errInvalidGrant) {
 			if c.observe() {
 				continue
@@ -152,7 +158,7 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 			break
 		}
 		if err != nil {
-			return "", fmt.Errorf("the stored login cannot be refreshed right now: %w", err)
+			return "", fmt.Errorf("%w: %w; if this persists, run `chauth login <env>`", ErrRefreshUnavailable, err)
 		}
 		if !c.observe() {
 			c.keep(tok)
@@ -172,7 +178,17 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 // out. A change drops this process's tokens. A keychain that cannot be read says nothing.
 func (c *Connector) observe() (changed bool) {
 	stored, err := c.opts.Store.Get(c.opts.StoreKey)
-	if err != nil && !errors.Is(err, keyring.ErrNotFound) || stored == c.saved {
+	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return false
+	}
+	first := !c.known
+	c.known = true
+	if first && c.unsaved != "" {
+		// The store could not be read before the login that unsaved is from, which is the newer one.
+		c.saved = stored
+		return false
+	}
+	if stored == c.saved {
 		return false
 	}
 	c.access, c.saved, c.unsaved = "", stored, ""
@@ -193,7 +209,7 @@ func (c *Connector) keep(tok *tokenResponse) {
 		}
 		return
 	}
-	c.saved, c.unsaved = tok.RefreshToken, ""
+	c.saved, c.unsaved, c.known = tok.RefreshToken, "", true
 }
 
 func (c *Connector) browserLogin(ctx context.Context) error {

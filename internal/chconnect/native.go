@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/LucStr/chauth/internal/chwire"
+	"github.com/LucStr/chauth/internal/connect"
 )
 
 // ServeNative accepts native ClickHouse connections on ln until ctx ends, then waits for the open ones.
@@ -60,7 +61,11 @@ func (c *Connector) handleNative(ctx context.Context, conn net.Conn, env string)
 	tok, err := e.Tokens.Token(ctx)
 	if err != nil {
 		c.log.Error("no token", "env", e.Name, "error", err)
-		c.refuse(conn, chwire.CodeAccessDenied, err.Error())
+		code := int32(chwire.CodeAccessDenied)
+		if errors.Is(err, connect.ErrRefreshUnavailable) {
+			code = chwire.CodeNetworkError
+		}
+		c.refuse(conn, code, err.Error())
 		return
 	}
 	up, err := dialNative(ctx, e)

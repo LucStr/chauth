@@ -2,6 +2,8 @@ package connect
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,7 +156,13 @@ func (f *File) Validate() error {
 
 // KeychainKey names an environment's refresh token in the OS keychain.
 func KeychainKey(name string, t TokenConfig) string {
-	return "env/" + name + " " + t.Issuer + " " + t.ClientID
+	key := "env/" + name + " " + t.Issuer + " " + t.ClientID
+	if t.AuthorizationDetails != nil {
+		// A refresh token keeps the scope and details of its grant, so changing either needs a new login.
+		sum := sha256.Sum256([]byte(t.Scope + "\x00" + string(t.AuthorizationDetails)))
+		key += " " + hex.EncodeToString(sum[:4])
+	}
+	return key
 }
 
 // Save writes connect.yaml through a temporary file, readable by the owner only.

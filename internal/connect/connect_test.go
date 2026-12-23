@@ -181,6 +181,17 @@ func TestAccessExpiry(t *testing.T) {
 	}
 }
 
+// TestKeychainKey: a login is not shared with a config that asks for another grant.
+func TestKeychainKey(t *testing.T) {
+	read := TokenConfig{Issuer: "https://i", ClientID: "c", AuthorizationDetails: []byte(`[{"actions":["read"]}]`)}
+	write, scoped := read, read
+	write.AuthorizationDetails, scoped.Scope = []byte(`[{"actions":["write"]}]`), "openid"
+	keys := map[string]bool{KeychainKey("prod", read): true, KeychainKey("prod", write): true, KeychainKey("prod", scoped): true, KeychainKey("test", read): true}
+	if len(keys) != 4 {
+		t.Errorf("shared keys: %v", keys)
+	}
+}
+
 type memStore map[string]string
 
 func (m memStore) Get(k string) (string, error) { return m[k], nil }

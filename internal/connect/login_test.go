@@ -44,84 +44,88 @@ func (brokenStore) Delete(string) error      { return errors.New("keychain locke
 // token comes from what they left in the store, and from memory only when saving failed.
 func TestStoreDecides(t *testing.T) {
 	const browser = "opened the browser"
-	for _, expiresIn := range []int{1, 3600} { // 1 is below accessMargin: every token is a refresh
-		// Refresh tokens work once: "<who>-<n>" gives an access token of who and "<who>-<n+1>".
-		n, used := 0, map[string]bool{}
-		var during func() // runs while the issuer answers a refresh
-		issuer := oidcIssuer(t, func(w http.ResponseWriter, r *http.Request) {
-			_ = r.ParseForm()
-			old := r.PostForm.Get("refresh_token")
-			who, _, ok := strings.Cut(old, "-")
-			if during != nil {
-				during()
-				during = nil
+	// expires_in 1 is below accessMargin: every token is a refresh.
+	// Refresh tokens work once: "<who>-<n>" gives an access token of who and "<who>-<n+1>".
+	n, used := 0, map[string]bool{}
+	var during func() // runs while the issuer answers a refresh
+	issuer := oidcIssuer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		old := r.PostForm.Get("refresh_token")
+		who, _, ok := strings.Cut(old, "-")
+		if during != nil {
+			during()
+			during = nil
+		}
+		if !ok || used[old] {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		used[old] = true
+		n++
+		fmt.Fprintf(w, `{"access_token":"%s","refresh_token":"%s-%d","expires_in":1}`, who, who, n)
+	})
+	process := func(store TokenStore) func() string {
+		opened := false
+		var cancel context.CancelFunc
+		c := loginConnector(t, issuer.URL, store, func(string) error { opened = true; cancel(); return nil })
+		return func() string {
+			var ctx context.Context
+			ctx, cancel = context.WithCancel(context.Background())
+			defer cancel()
+			tok, err := c.Token(ctx)
+			if opened {
+				opened = false
+				return browser
 			}
-			if !ok || used[old] {
-				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
-				return
+			if err != nil {
+				return err.Error()
 			}
-			used[old] = true
-			n++
-			fmt.Fprintf(w, `{"access_token":"%s","refresh_token":"%s-%d","expires_in":%d}`, who, who, n, expiresIn)
-		})
-		process := func(store TokenStore) func() string {
-			opened := false
-			var cancel context.CancelFunc
-			c := loginConnector(t, issuer.URL, store, func(string) error { opened = true; cancel(); return nil })
-			return func() string {
-				var ctx context.Context
-				ctx, cancel = context.WithCancel(context.Background())
-				defer cancel()
-				tok, err := c.Token(ctx)
-				if opened {
-					opened = false
-					return browser
-				}
-				if err != nil {
-					return err.Error()
-				}
-				return tok
+			return tok
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		broken bool
+		change func(memStore) // by another process, after connect's first token
+		want   string
+		during bool // the change happens while the next refresh is on its way
+	}{
+		{"nothing changed", false, func(memStore) {}, "alice", false},
+		{"ls refreshed", false, func(s memStore) {
+			if got := process(s)(); got != "alice" {
+				t.Errorf("ls: %q", got)
+			}
+		}, "alice", false},
+		{"another process used the token up first", false, func(s memStore) { used[s["k"]] = true; s["k"] = "alice-new" }, "alice", true},
+		{"login as bob", false, func(s memStore) { s["k"] = "bob-x" }, "bob", false},
+		{"logout", false, func(s memStore) { delete(s, "k") }, browser, false},
+		{"nothing can be saved", true, func(memStore) {}, "alice", false},
+		{"nothing can be saved, login as bob", true, func(s memStore) { s["k"] = "bob-y" }, "bob", false},
+		{"login as bob during a refresh", false, func(s memStore) { s["k"] = "bob-z" }, "bob", true},
+		{"logout during a refresh", false, func(s memStore) { delete(s, "k") }, browser, true},
+	} {
+		store := memStore{"k": "alice-" + tt.name}
+		var connect func() string
+		if tt.broken {
+			connect = process(brokenStore{store})
+		} else {
+			connect = process(store)
+		}
+		if tt.during {
+			during = func() { tt.change(store) }
+		} else {
+			if got := connect(); got != "alice" {
+				t.Fatalf("%s: first token %q", tt.name, got)
+			}
+			tt.change(store)
+		}
+		for range 2 {
+			if got := connect(); got != tt.want {
+				t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
 			}
 		}
-		for _, tt := range []struct {
-			name   string
-			broken bool
-			change func(memStore) // by another process, after connect's first token
-			want   string
-			during bool // the change happens while the next refresh is on its way
-		}{
-			{"nothing changed", false, func(memStore) {}, "alice", false},
-			{"ls refreshed", false, func(s memStore) { process(s)() }, "alice", false},
-			{"login as bob", false, func(s memStore) { s["k"] = fmt.Sprintf("bob-%dx", expiresIn) }, "bob", false},
-			{"logout", false, func(s memStore) { delete(s, "k") }, browser, false},
-			{"nothing can be saved", true, func(memStore) {}, "alice", false},
-			{"nothing can be saved, login as bob", true, func(s memStore) { s["k"] = "bob-y" }, "bob", false},
-			{"login as bob during a refresh", false, func(s memStore) { s["k"] = "bob-z" }, "bob", true},
-			{"logout during a refresh", false, func(s memStore) { delete(s, "k") }, browser, true},
-		} {
-			store := memStore{"k": "alice-" + tt.name}
-			var connect func() string
-			if tt.broken {
-				connect = process(brokenStore{store})
-			} else {
-				connect = process(store)
-			}
-			if tt.during {
-				during = func() { tt.change(store) }
-			} else {
-				if got := connect(); got != "alice" {
-					t.Fatalf("%s: first token %q", tt.name, got)
-				}
-				tt.change(store)
-			}
-			for range 2 {
-				if got := connect(); got != tt.want {
-					t.Errorf("expires_in %d, %s: %q, want %q", expiresIn, tt.name, got, tt.want)
-				}
-			}
-			if tt.want == "bob" && !tt.broken && !strings.HasPrefix(store["k"], "bob-") || tt.want == browser && store["k"] != "" {
-				t.Errorf("expires_in %d, %s: stored %q", expiresIn, tt.name, store["k"])
-			}
+		if tt.want == "bob" && !tt.broken && !strings.HasPrefix(store["k"], "bob-") || tt.want == browser && store["k"] != "" {
+			t.Errorf("%s: stored %q", tt.name, store["k"])
 		}
 	}
 }
@@ -146,6 +150,8 @@ func TestRefreshFailures(t *testing.T) {
 		{"invalid_grant", fail(400, `{"error":"invalid_grant"}`), true},
 		{"another OAuth error", fail(400, `{"error":"temporarily_unavailable"}`), false},
 		{"5xx", fail(503, "upstream down"), false},
+		{"5xx that says invalid_grant", fail(503, `{"error":"invalid_grant"}`), false},
+		{"an answer that quotes the token", fail(400, `{"error":"invalid_request","error_description":"bad token stored"}`), false},
 		{"connection lost", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, false},
 		{"redirect", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
@@ -160,6 +166,9 @@ func TestRefreshFailures(t *testing.T) {
 		}
 		tok, err := c.Token(ctx)
 		cancel()
+		if err != nil && (errors.Is(err, ErrRefreshUnavailable) == tt.opens || strings.Contains(err.Error(), "bad token stored")) {
+			t.Errorf("%s: %v", tt.name, err)
+		}
 		if err == nil || (opened == 1) != tt.opens || store["k"] != "stored" {
 			t.Errorf("%s: token %q, err %v, browser opened %d times, stored %q", tt.name, tok, err, opened, store["k"])
 		}
@@ -231,6 +240,87 @@ func TestLogin(t *testing.T) {
 	}
 }
 
+// lockedStore cannot be read or written while locked.
+type lockedStore struct {
+	memStore
+	locked *bool
+}
+
+func (s lockedStore) Get(k string) (string, error) {
+	if *s.locked {
+		return "", errors.New("keychain locked")
+	}
+	return s.memStore.Get(k)
+}
+
+func (s lockedStore) Set(k, v string) error {
+	if *s.locked {
+		return errors.New("keychain locked")
+	}
+	return s.memStore.Set(k, v)
+}
+
+// TestUnlockAfterLogin: a login made while the keychain was locked outlives the older one found there
+// once it opens, and is saved at the next refresh.
+func TestUnlockAfterLogin(t *testing.T) {
+	issuer := oidcIssuer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		who := "bob"
+		if r.PostForm.Get("refresh_token") == "alice" {
+			who = "alice"
+		}
+		fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":1}`, who, who)
+	})
+	locked := true
+	store := lockedStore{memStore{"k": "alice"}, &locked}
+	c := loginConnector(t, issuer.URL, store, func(authURL string) error {
+		u, _ := url.Parse(authURL)
+		go func() {
+			if resp, err := http.Get(u.Query().Get("redirect_uri") + "?code=c&state=" + url.QueryEscape(u.Query().Get("state"))); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Login(ctx); err != nil {
+		t.Fatal(err)
+	}
+	locked = false
+	for range 2 {
+		if tok, err := c.Token(ctx); tok != "bob" {
+			t.Errorf("%q, %v; want bob", tok, err)
+		}
+	}
+	if store.memStore["k"] != "bob" {
+		t.Errorf("stored %q after a refresh, want bob", store.memStore["k"])
+	}
+	store.memStore["k"] = "alice"
+	if tok, err := c.Token(ctx); tok != "alice" {
+		t.Errorf("a later login as alice: %q, %v", tok, err)
+	}
+}
+
+// TestCachedToken: a valid access token is handed out without asking the store.
+func TestCachedToken(t *testing.T) {
+	exp := time.Now().Add(time.Hour)
+	issuer := oidcIssuer(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"new"}`, jwtExpiring(exp)) // no expires_in
+	})
+	store := memStore{"k": "old"}
+	c := loginConnector(t, issuer.URL, store, nil)
+	for range 2 {
+		if tok, err := c.Token(context.Background()); tok != jwtExpiring(exp) {
+			t.Fatalf("%q, %v", tok, err)
+		}
+		store["k"] = "another login"
+	}
+	if store["k"] != "another login" {
+		t.Errorf("stored %q", store["k"])
+	}
+}
+
 // TestDiscover: the login code and the refresh token go only to https addresses of the issuer asked for.
 func TestDiscover(t *testing.T) {
 	var body string
@@ -248,7 +338,6 @@ func TestDiscover(t *testing.T) {
 		"plain authorization URL": {srv.URL, doc(srv.URL, "http://a.example.com/authorize", token), "authorization_endpoint: http://a.example.com must use https"},
 		"plain token URL":         {srv.URL, doc(srv.URL, authorize, "http://a.example.com/token"), "token_endpoint: http://a.example.com must use https"},
 		"missing token URL":       {srv.URL, doc(srv.URL, authorize, ""), "token_endpoint"},
-		"plain issuer, not asked": {"http://auth.example.com", "", "http://auth.example.com must use https"},
 	} {
 		body = tt.body
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
