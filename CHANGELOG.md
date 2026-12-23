@@ -6,18 +6,22 @@
   that a rule means what a reviewer reads. A field given twice (also what a missing `---` between two
   objects gives) is refused too. Run `chauth lint` on your rules before upgrading: a running serve keeps
   its last valid rules, but one that starts on refused rules is not ready.
-- Upgrade: people with `authorizationDetails` in `connect.yaml` log in once more. The stored login now
-  belongs to the details and scope it was made with, so no other config inherits it. The entry of an
-  older version stays in the keychain until you delete it.
+- Upgrade: everyone with a browser login logs in once more, because the stored login now belongs to the
+  resource, scope and details it was made with. Restart `chauth connect`, or run `chauth service
+  install`, right after upgrading: an older one keeps using the old entry, which `chauth login` and
+  `logout` no longer touch. Delete that entry by hand: service `chauth`, account
+  `env/<env> <issuer> <clientId>`.
+- Breaking for issuers on plain http: the issuer, its login and token addresses and its key set must use
+  `https://`, except on a loopback address. Before upgrading check serve's `oidc.issuer`, the `jwks_uri`
+  the issuer publishes, and `token.issuer` in `connect.yaml`, where one such environment stops them all.
 - Fix: the keychain decides which login `chauth connect` uses, so `chauth login`, `logout` or `ls` in
   another process no longer ends the login. It applies when the current access token runs out. A token
   that could not be saved still lives in memory only.
 - Fix: only the issuer's `invalid_grant` asks for a new login. Any other failed refresh is reported as a
   network error (HTTP 502, code 210) and opens no browser. An explicit login never falls back to the
   stored one, and a callback that belongs to another login no longer ends it.
-- Fix: the issuer, its login and token addresses and its key set must use `https://`; plain http works
-  on a loopback address only. The connector also refuses a discovery document of another issuer, and a
-  token request follows no redirect.
+- Fix: the connector refuses a discovery document of another issuer, and a token request follows no
+  redirect.
 - Fix: serve gives up on a silent issuer after 15 s and asks again, instead of waiting forever at the
   start.
 - Fix: an empty key set, or one without a usable signing key, counts as a failed fetch and no longer

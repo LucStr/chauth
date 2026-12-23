@@ -172,6 +172,7 @@ func TestNative(t *testing.T) {
 		testEnv("prod", server, srv, staticToken("tok-prod")),
 		testEnv("test", server, srv, &connect.FileSource{Path: tokenFile, Field: "access_token", StatusFile: statusFile}),
 		testEnv("down", deadAddr, srv, staticToken("tok-down")),
+		testEnv("offline", server, srv, failingToken{connect.ErrRefreshUnavailable}),
 	}, quiet)
 	unbound, bound := serveNative(t, c, ""), serveNative(t, c, "prod")
 
@@ -187,10 +188,11 @@ func TestNative(t *testing.T) {
 		{"jwt marker passes through", unbound, chwire.UserJWT, "prod/", chwire.UserJWT, "", 0, ""},
 		{"bound port, no database", bound, "", "", "default", "", 0, ""},
 		{"bound port, bare database", bound, "", "core", "default", "core", 0, ""},
-		{"unbound port, bare database", unbound, "", "core", "", "", chwire.CodeUnknownDatabase, "chauth connect: use <env>/<db>; environments: down, prod, test"},
+		{"unbound port, bare database", unbound, "", "core", "", "", chwire.CodeUnknownDatabase, "chauth connect: use <env>/<db>; environments: down, offline, prod, test"},
 		{"interserver marker", unbound, chwire.UserInterserverSecret, "prod/core", "", "", chwire.CodeAccessDenied, "chauth connect: this login method is not accepted; the token is the password"},
 		{"ssh marker", bound, chwire.UserSSHKey, "core", "", "", chwire.CodeAccessDenied, "chauth connect: this login method is not accepted; the token is the password"},
 		{"token file expires within 10 s", unbound, "", "test/core", "", "", chwire.CodeAccessDenied, "connect your account in Settings"},
+		{"login not refreshed for now", unbound, "", "offline/core", "", "", chwire.CodeNetworkError, connect.ErrRefreshUnavailable.Error()},
 		{"server down", unbound, "", "down/core", "", "", chwire.CodeNetworkError, "chauth connect: cannot reach " + deadAddr},
 	}
 	for _, tt := range tests {

@@ -219,9 +219,12 @@ func (c *Connector) LogInMissing(ctx context.Context) {
 			continue
 		}
 		_, err := src.Token(ctx)
+		if err == nil || ctx.Err() != nil {
+			continue
+		}
 		if errors.Is(err, connect.ErrRefreshUnavailable) {
 			c.log.Warn(fmt.Sprintf("%s: %v; the next request tries again", name, err), "env", name)
-		} else if err != nil && ctx.Err() == nil {
+		} else {
 			c.log.Warn(fmt.Sprintf("could not log in to %s: %v; restart chauth connect to try again (with a working keychain, chauth login %s also works)", name, err, name), "env", name)
 		}
 	}

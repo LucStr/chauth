@@ -242,8 +242,9 @@ func TestLogin(t *testing.T) {
 
 // TestStoreKeepsChanging: a login that others keep replacing is there, so no browser opens for it.
 func TestStoreKeepsChanging(t *testing.T) {
-	store := memStore{"k": "0"}
+	requests, store := 0, memStore{"k": "0"}
 	issuer := oidcIssuer(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
 		store["k"] += "0"
 		fmt.Fprint(w, `{"access_token":"a","refresh_token":"r","expires_in":3600}`)
 	})
@@ -252,6 +253,9 @@ func TestStoreKeepsChanging(t *testing.T) {
 	defer cancel()
 	if _, err := c.Token(ctx); !errors.Is(err, ErrRefreshUnavailable) {
 		t.Errorf("err %v, want ErrRefreshUnavailable", err)
+	}
+	if requests != 3 {
+		t.Errorf("%d refreshes, want 3", requests)
 	}
 }
 
@@ -276,70 +280,81 @@ func (s lockedStore) Set(k, v string) error {
 }
 
 // TestUnlockAfterLogin: a login made while the keychain was locked outlives the older one found there
-// once it opens, and is saved at the next refresh.
+// once it opens, and replaces it.
 func TestUnlockAfterLogin(t *testing.T) {
-	issuer := oidcIssuer(t, func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		who := "bob"
-		if r.PostForm.Get("refresh_token") == "alice" {
-			who = "alice"
-		}
-		fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":1}`, who, who)
-	})
-	locked := true
-	store := lockedStore{memStore{"k": "alice"}, &locked}
-	c := loginConnector(t, issuer.URL, store, func(authURL string) error {
-		u, _ := url.Parse(authURL)
-		go func() {
-			if resp, err := http.Get(u.Query().Get("redirect_uri") + "?code=c&state=" + url.QueryEscape(u.Query().Get("state"))); err == nil {
-				resp.Body.Close()
+	const browser = "opened the browser"
+	for _, tt := range []struct{ name, login, refresh, want, stored string }{
+		{"rotating refresh tokens", "bob", "bob", "bob", "bob"},
+		{"a refresh token that stays", "bob", "", "bob", "bob"},
+		{"no refresh token", "", "", browser, ""},
+	} {
+		issuer := oidcIssuer(t, func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			who, refresh := "bob", tt.login
+			if r.PostForm.Get("grant_type") == "refresh_token" {
+				who, refresh = r.PostForm.Get("refresh_token"), tt.refresh
 			}
-		}()
-		return nil
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := c.Login(ctx); err != nil {
-		t.Fatal(err)
-	}
-	locked = false
-	for range 2 {
-		if tok, err := c.Token(ctx); tok != "bob" {
-			t.Errorf("%q, %v; want bob", tok, err)
+			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":1}`, who, refresh)
+		})
+		locked, logins := true, 0
+		store := lockedStore{memStore{"k": "alice"}, &locked}
+		c := loginConnector(t, issuer.URL, store, func(authURL string) error {
+			if logins++; logins > 1 {
+				return nil
+			}
+			u, _ := url.Parse(authURL)
+			go func() {
+				if resp, err := http.Get(u.Query().Get("redirect_uri") + "?code=c&state=" + url.QueryEscape(u.Query().Get("state"))); err == nil {
+					resp.Body.Close()
+				}
+			}()
+			return nil
+		})
+		if err := c.Login(context.Background()); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if store.memStore["k"] != "bob" {
-		t.Errorf("stored %q after a refresh, want bob", store.memStore["k"])
-	}
-	store.memStore["k"] = "alice"
-	if tok, err := c.Token(ctx); tok != "alice" {
-		t.Errorf("a later login as alice: %q, %v", tok, err)
+		locked = false
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		got, _ := c.Token(ctx)
+		cancel()
+		if logins > 1 {
+			got = browser
+		}
+		if got != tt.want || store.memStore["k"] != tt.stored {
+			t.Errorf("%s: %q, stored %q; want %q, %q", tt.name, got, store.memStore["k"], tt.want, tt.stored)
+		}
 	}
 }
 
-// TestCachedToken: a valid access token is handed out without asking the store.
+// TestCachedToken: a valid access token is handed out without asking the store or the issuer.
 func TestCachedToken(t *testing.T) {
-	exp := time.Now().Add(time.Hour)
+	refreshes := 0
 	issuer := oidcIssuer(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"new"}`, jwtExpiring(exp)) // no expires_in
+		refreshes++
+		fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"new"}`, jwtExpiring(time.Now().Add(time.Hour))) // no expires_in
 	})
 	store := memStore{"k": "old"}
 	c := loginConnector(t, issuer.URL, store, nil)
-	for range 2 {
-		if tok, err := c.Token(context.Background()); tok != jwtExpiring(exp) {
-			t.Fatalf("%q, %v", tok, err)
-		}
-		store["k"] = "another login"
+	first, err := c.Token(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if store["k"] != "another login" {
-		t.Errorf("stored %q", store["k"])
+	store["k"] = "another login"
+	if tok, err := c.Token(context.Background()); tok != first || refreshes != 1 || store["k"] != "another login" {
+		t.Errorf("%q, %v after %d refreshes, stored %q", tok, err, refreshes, store["k"])
 	}
 }
 
 // TestDiscover: the login code and the refresh token go only to https addresses of the issuer asked for.
 func TestDiscover(t *testing.T) {
 	var body string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(body, "http://") {
+			http.Redirect(w, r, body, http.StatusFound)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
 	defer srv.Close()
 	doc := func(issuer, authorize, token string) string {
 		return fmt.Sprintf(`{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q}`, issuer, authorize, token)
@@ -353,6 +368,7 @@ func TestDiscover(t *testing.T) {
 		"plain authorization URL": {srv.URL, doc(srv.URL, "http://a.example.com/authorize", token), "authorization_endpoint: http://a.example.com must use https"},
 		"plain token URL":         {srv.URL, doc(srv.URL, authorize, "http://a.example.com/token"), "token_endpoint: http://a.example.com must use https"},
 		"missing token URL":       {srv.URL, doc(srv.URL, authorize, ""), "token_endpoint"},
+		"redirect to plain http":  {srv.URL, "http://a.example.com/discovery", "http://a.example.com must use https"},
 	} {
 		body = tt.body
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

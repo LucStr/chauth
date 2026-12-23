@@ -256,7 +256,7 @@ because `clickhouse-client` answers it with a password prompt.
 | --- | --- | --- |
 | 497 `ACCESS_DENIED` | token missing, refused or expired; no binding; a web page at the connector | 401, or 403 for a valid token or a web page |
 | 81 `UNKNOWN_DATABASE` | unknown environment, instance or database | 400 |
-| 210 `NETWORK_ERROR` | upstream or serve unreachable, temp user not created | 502 / 503 |
+| 210 `NETWORK_ERROR` | upstream or serve unreachable, temp user not created, or a stored login the connector cannot refresh right now | 502 / 503 |
 | 202 `TOO_MANY_SIMULTANEOUS_QUERIES` | `maxConnectionsPerUser` reached | 429 |
 | 101 `UNEXPECTED_PACKET_FROM_CLIENT` | the connector got something other than a Hello | (native only) |
 
@@ -294,7 +294,7 @@ its current access token runs out. To cut it off at once, stop it.
   `serverCA`: a PEM file to trust instead of the system roots (also top-level for every environment).
 - `environments.<env>.token`: `login: browser` with `issuer`, `clientId`, `resource`, `scope`
   and `authorizationDetails`, the list sent as the `authorization_details` parameter of the login
-  (refresh token in the OS keychain under `chauth`, one per environment, scope and details, never on disk; without a working keychain `chauth connect` logs in at startup and keeps it in memory until it exits), or `file`, `field`, `statusFile` (re-read on
+  (refresh token in the OS keychain under `chauth`, one per environment and requested access, never on disk; without a working keychain `chauth connect` logs in at startup and keeps it in memory until it exits), or `file`, `field`, `statusFile` (re-read on
   every connection; [ADR 0004](adr/0004-tokens-from-login-or-file.md)).
   Without `authorizationDetails` the environment's tokens reach read only; `chauth login <env>`
   prints the value to add, one row `{"type": <details_type>, "locations": [<audience>], "identifier":

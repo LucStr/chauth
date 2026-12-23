@@ -23,7 +23,13 @@ import (
 var loginMu sync.Mutex
 
 // oidcClient bounds every issuer call, so a stalled issuer cannot hold a token fetch forever.
-var oidcClient = &http.Client{Timeout: 30 * time.Second}
+// A redirect must lead to an address that would do as the issuer's own.
+var oidcClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	return config.CheckIssuerURL(req.URL.String())
+}}
 
 // tokenClient follows no redirect, whose target would get the login code or the refresh token unchecked.
 var tokenClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
