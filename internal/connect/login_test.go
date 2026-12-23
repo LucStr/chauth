@@ -240,6 +240,21 @@ func TestLogin(t *testing.T) {
 	}
 }
 
+// TestStoreKeepsChanging: a login that others keep replacing is there, so no browser opens for it.
+func TestStoreKeepsChanging(t *testing.T) {
+	store := memStore{"k": "0"}
+	issuer := oidcIssuer(t, func(w http.ResponseWriter, _ *http.Request) {
+		store["k"] += "0"
+		fmt.Fprint(w, `{"access_token":"a","refresh_token":"r","expires_in":3600}`)
+	})
+	c := loginConnector(t, issuer.URL, store, func(string) error { return errors.New("opened the browser") })
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := c.Token(ctx); !errors.Is(err, ErrRefreshUnavailable) {
+		t.Errorf("err %v, want ErrRefreshUnavailable", err)
+	}
+}
+
 // lockedStore cannot be read or written while locked.
 type lockedStore struct {
 	memStore

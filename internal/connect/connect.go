@@ -139,7 +139,10 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 		return c.access, nil
 	}
 	// Another round follows when another process changed the stored token during a refresh.
-	for range 3 {
+	for round := 0; ; round++ {
+		if round == 3 {
+			return "", fmt.Errorf("%w: other processes keep changing it", ErrRefreshUnavailable)
+		}
 		c.observe()
 		refreshToken := cmp.Or(c.unsaved, c.saved)
 		if refreshToken == "" {
