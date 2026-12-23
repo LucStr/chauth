@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Temp users name their person: `chauth_tmp_<person>_<sub8>_<nonce><rand6>`, for example
+  `chauth_tmp_mari_1b9d6bcd_k3v7qpm2xw4c`, where `<person>` is the user name before the `@`. Without a
+  readable one the old shape stays. `log_comment` still holds the exact user.
+
 ## v0.5.0
 
 - Audit: each temp user logs a `temp user created` line (`temp_user`, `sub`, `user`, `level`, `roles`)

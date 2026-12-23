@@ -177,7 +177,7 @@ func (m *Manager) Acquire(ctx context.Context, k Key) (*Lease, error) {
 	creator := false
 	if e == nil || e.refs >= m.opts.MaxRefs || !now.Before(e.leaseEnd) || failed(e) {
 		e = &entry{
-			name: m.userName(k.Subject), password: m.opts.Password(), key: id,
+			name: m.userName(k), password: m.opts.Password(), key: id,
 			leaseEnd: now.Add(m.opts.LeaseDuration), ready: make(chan struct{}),
 		}
 		if !k.Until.IsZero() && k.Until.Before(e.leaseEnd) {
@@ -548,9 +548,25 @@ func Literal(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
 }
 
-// userName is a person's temp user: short never starts with '_', so it cannot take selfTestName's shape.
-func (m *Manager) userName(subject string) string {
-	return m.prefix + short(subject) + "_" + m.nonce + randomName(6)
+// maxPerson caps the readable part of a temp user's name.
+const maxPerson = 24
+
+// person is the part of email before its first '@' as lowercase [a-z0-9_], never starting or ending with '_'.
+func person(email string) string {
+	local, _, _ := strings.Cut(strings.ToLower(email), "@")
+	words := strings.FieldsFunc(local, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') })
+	s := strings.Join(words, "_")
+	return strings.TrimRight(s[:min(len(s), maxPerson)], "_")
+}
+
+// userName is <prefix><person>_<sub8>_<nonce><rand6>: neither person nor short starts with '_', so it cannot
+// take selfTestName's shape.
+func (m *Manager) userName(k Key) string {
+	id := short(k.Subject) + "_" + m.nonce + randomName(6)
+	if p := person(k.Email); p != "" {
+		id = p + "_" + id
+	}
+	return m.prefix + id
 }
 
 func (m *Manager) selfTestName() string { return m.prefix + "_selftest_" + m.nonce + randomName(6) }

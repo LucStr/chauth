@@ -28,10 +28,11 @@ ClickHouse client ──▶ chauth connect ──TLS──▶ chauth serve ─�
 2. **`chauth serve`** verifies the token against the issuer (signature, issuer, audience, expiry,
    client allowlist), reads the user and groups, and evaluates the `ChRole` / `ChRoleBinding` rules,
    narrowed by the token's `authorization_details` (read only for a token without them).
-3. It creates or reuses a **temp user** `chauth_tmp_<sub8>_<nonce><rand6>` with `VALID UNTIL`, an
-   optional `HOST IP`, `log_comment = '<user>' CONST` (and `readonly = 2 CONST` at read level) and
-   the upstream roles the rules give, then logs in upstream as it. `system.query_log` shows one
-   user per person, and ClickHouse, not chauth, enforces every grant.
+3. It creates or reuses a **temp user** `chauth_tmp_<person>_<sub8>_<nonce><rand6>` with
+   `VALID UNTIL`, an optional `HOST IP`, `log_comment = '<user>' CONST` (and `readonly = 2 CONST` at read level) and
+   the upstream roles the rules give, then logs in upstream as it. `<person>` is the user
+   name before the `@` (lowercase, other characters as `_`, at most 24) and `<sub8>` the start of
+   the subject. Group `system.query_log` by `log_comment` for one row per person. ClickHouse, not chauth, enforces every grant.
 4. Native connections are checked when they open and cut after `maxConnectionAge` (12 h); every HTTP
    request is checked on its own. A temp user is handed out for at most `leaseDuration`, dropped
    after its last use, and a sweep drops expired temp users of any process.

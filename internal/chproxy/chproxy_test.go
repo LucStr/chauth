@@ -357,7 +357,7 @@ func TestAudit(t *testing.T) {
 			t.Errorf("line %d: identity fields %v", i, lines[i])
 		}
 	}
-	if u, _ := lines[0]["temp_user"].(string); !strings.HasPrefix(u, "chauth_tmp_user1234_") {
+	if u, _ := lines[0]["temp_user"].(string); !strings.HasPrefix(u, "chauth_tmp_alice_user1234_") {
 		t.Errorf("temp_user = %q", u)
 	}
 	if roles, _ := lines[0]["roles"].([]any); len(roles) != 1 || roles[0] != "chauth_core_read" {
@@ -842,7 +842,7 @@ func TestTempUsers(t *testing.T) {
 	if a.User != b.User || c.User == a.User {
 		t.Errorf("reuse: %s %s %s, want the first two shared and the third new (MaxRefs 2)", a.User, b.User, c.User)
 	}
-	if !strings.HasPrefix(a.User, "chauth_tmp_sub1"+"") || !exists(a.User) {
+	if !strings.HasPrefix(a.User, "chauth_tmp_alice_sub1") || !exists(a.User) {
 		t.Errorf("user %s not created", a.User)
 	}
 	if got := mustRoot(t, "SHOW CREATE USER "+a.User); !strings.Contains(got, "readonly = 2 CONST") || !strings.Contains(got, "log_comment = \\'"+chtest.User+"\\' CONST") || !strings.Contains(got, "VALID UNTIL") {
