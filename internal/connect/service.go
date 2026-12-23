@@ -42,7 +42,7 @@ func ServiceCommand(args []string, configPath func(string) string) error {
 	if err != nil {
 		return err
 	}
-	switch runtime.GOOS + " " + args[0] {
+	switch goos + " " + args[0] {
 	case "darwin install":
 		plist := filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist")
 		logFile := filepath.Join(home, "Library", "Logs", "chauth-connect.log")
@@ -56,7 +56,17 @@ func ServiceCommand(args []string, configPath func(string) string) error {
 		}
 		fmt.Printf("installed %s; logs in %s\n", plist, logFile)
 	case "darwin uninstall":
-		_ = exec.Command("launchctl", "bootout", "gui/"+strconv.Itoa(os.Getuid())+"/"+serviceLabel).Run()
+		agent := "gui/" + strconv.Itoa(os.Getuid()) + "/" + serviceLabel
+		// launchctl cannot stop an agent that is not loaded, which is no failure.
+		err := run("launchctl", "print", agent)
+		if err == nil {
+			err = run("launchctl", "bootout", agent)
+		} else if strings.Contains(err.Error(), "Could not find service") {
+			err = nil
+		}
+		if err != nil {
+			return err
+		}
 		return removeFile(filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist"))
 	case "linux install":
 		unit := filepath.Join(home, ".config", "systemd", "user", unitName)
@@ -66,18 +76,27 @@ func ServiceCommand(args []string, configPath func(string) string) error {
 		if err := run("systemctl", "--user", "daemon-reload"); err != nil {
 			return err
 		}
-		if err := run("systemctl", "--user", "enable", "--now", unitName); err != nil {
-			return err
+		// restart, since enable --now leaves a running unit on its old binary and config.
+		for _, verb := range []string{"enable", "restart"} {
+			if err := run("systemctl", "--user", verb, unitName); err != nil {
+				return err
+			}
 		}
 		fmt.Printf("installed %s; logs: journalctl --user -u chauth-connect\n", unit)
 	case "linux uninstall":
-		_ = exec.Command("systemctl", "--user", "disable", "--now", unitName).Run()
-		if err := removeFile(filepath.Join(home, ".config", "systemd", "user", unitName)); err != nil {
+		unit := filepath.Join(home, ".config", "systemd", "user", unitName)
+		if _, err := os.Stat(unit); os.IsNotExist(err) {
+			return nil
+		}
+		if err := run("systemctl", "--user", "disable", "--now", unitName); err != nil {
+			return err
+		}
+		if err := removeFile(unit); err != nil {
 			return err
 		}
 		return run("systemctl", "--user", "daemon-reload")
 	default:
-		return fmt.Errorf("chauth service %s is not supported on %s", args[0], runtime.GOOS)
+		return fmt.Errorf("chauth service %s is not supported on %s", args[0], goos)
 	}
 	return nil
 }
@@ -135,3 +154,6 @@ func run(name string, args ...string) error {
 	}
 	return nil
 }
+
+// goos is replaced by tests.
+var goos = runtime.GOOS
