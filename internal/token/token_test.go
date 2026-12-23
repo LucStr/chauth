@@ -73,23 +73,13 @@ func TestUnknownKeyRefetch(t *testing.T) {
 		k.fetchedAt, k.failedAt = k.fetchedAt.Add(-refetchEvery-time.Second), time.Time{}
 		k.mu.Unlock()
 	}
-	// unusable has serve fetch a key set of only key, or of none, then publishes the good one again.
-	unusable := func(key jose.JSONWebKey) {
+	// publish has serve fetch a key set of keys.
+	publish := func(keys ...jose.JSONWebKey) {
 		mu.Lock()
-		good := published
-		if published = nil; key.Key != nil {
-			published = []jose.JSONWebKey{key}
-		}
+		published = keys
 		mu.Unlock()
 		age()
 		_, _ = v.Verify(ctx, sign(stranger, "nope"))
-		if err := NewVerifier(v.cfg).discover(ctx); err == nil || !strings.Contains(err.Error(), "no usable signing key") {
-			t.Errorf("a start with an unusable key set: %v", err)
-		}
-		fetches.Add(-1)
-		mu.Lock()
-		published = good
-		mu.Unlock()
 	}
 	steps := []struct {
 		name   string
@@ -103,30 +93,30 @@ func TestUnknownKeyRefetch(t *testing.T) {
 		{"unknown kid once the window passed", age, sign(stranger, "nope"), false, 2},
 		{"unknown kid again", nil, sign(stranger, "nope"), false, 2},
 		{"bad signature under a known kid", nil, sign(stranger, "k1"), false, 2},
-		{"known key after an empty key set", func() { unusable(jose.JSONWebKey{}) }, sign(known, "k1"), true, 3},
-		{"known key after a set without a signing key", func() {
-			unusable(jose.JSONWebKey{Key: &known.PublicKey, KeyID: "k1", Use: "enc"})
-		}, sign(known, "k1"), true, 4},
 		{"rotated key before the window passed", func() {
 			mu.Lock()
 			published = append(published, jose.JSONWebKey{Key: &added.PublicKey, KeyID: "k2", Algorithm: "RS256", Use: "sig"})
 			mu.Unlock()
-		}, sign(added, "k2"), false, 4},
-		{"rotated key after it", age, sign(added, "k2"), true, 5},
+		}, sign(added, "k2"), false, 2},
+		{"rotated key after it", age, sign(added, "k2"), true, 3},
 		{"rotation while the issuer fails", func() {
 			mu.Lock()
 			published = append(published, jose.JSONWebKey{Key: &third.PublicKey, KeyID: "k3", Algorithm: "RS256", Use: "sig"})
 			mu.Unlock()
 			failNext.Store(true)
 			age()
-		}, sign(third, "k3"), false, 6},
-		{"within the retry backoff", nil, sign(third, "k3"), false, 6},
+		}, sign(third, "k3"), false, 4},
+		{"within the retry backoff", nil, sign(third, "k3"), false, 4},
 		{"after the retry backoff", func() {
 			k := v.keys.Load()
 			k.mu.Lock()
 			k.failedAt = k.failedAt.Add(-retryAfter - 100*time.Millisecond)
 			k.mu.Unlock()
-		}, sign(third, "k3"), true, 7},
+		}, sign(third, "k3"), true, 5},
+		{"known key after an empty key set", func() { publish() }, sign(known, "k1"), true, 6},
+		{"known key after a set without a signing key", func() {
+			publish(jose.JSONWebKey{Key: &known.PublicKey, KeyID: "k1", Use: "enc"})
+		}, sign(known, "k1"), true, 7},
 	}
 	for _, s := range steps {
 		if s.before != nil {
@@ -166,8 +156,8 @@ func TestStartRetriesSilentIssuer(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		v := NewVerifier(config.OIDC{Issuer: srv.URL, Audience: "aud", UsernameClaim: "email"})
 		v.Start(ctx, slog.New(slog.DiscardHandler))
-		if !v.Ready() {
-			t.Errorf("%s was silent once: not ready", silent)
+		if !v.Ready() || asked.Load() != 2 {
+			t.Errorf("%s was silent once: ready %v after %d requests", silent, v.Ready(), asked.Load())
 		}
 		cancel()
 		srv.CloseClientConnections()

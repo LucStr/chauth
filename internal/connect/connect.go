@@ -76,7 +76,7 @@ type Connector struct {
 	// saved is the refresh token Store holds as far as this process knows. unsaved is a newer one that
 	// Store refused, so this is its only copy.
 	saved, unsaved string
-	// known is false until saved was read from or written to Store.
+	// known is false while saved may be older than a login made here when Store could not be read.
 	known       bool
 	storeWarned bool
 	// loggingIn is read without mu: a browser login holds mu for minutes.
@@ -144,7 +144,10 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 			return "", fmt.Errorf("%w: other processes keep changing it", ErrRefreshUnavailable)
 		}
 		c.observe()
-		refreshToken := cmp.Or(c.unsaved, c.saved)
+		refreshToken := c.unsaved
+		if refreshToken == "" && c.known {
+			refreshToken = c.saved
+		}
 		if refreshToken == "" {
 			break
 		}
@@ -184,50 +187,33 @@ func (c *Connector) observe() (changed bool) {
 	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		return false
 	}
-	first := !c.known
-	c.known = true
-	if first && c.access != "" {
-		// A login was made before the store could be read; it is the newer one, so it goes there now.
-		c.saved = stored
-		_ = c.save(c.unsaved) // unsaved stays in memory; the next refresh tries again
-		return false
-	}
 	if stored == c.saved {
+		c.known = c.known || stored == ""
 		return false
 	}
+	// After a login made while Store could not be read, either one may be the newer: a new login decides.
+	c.known = c.known || c.access == ""
 	c.access, c.saved, c.unsaved = "", stored, ""
 	return true
 }
 
-// keep takes over tok, the answer to a refresh; an issuer may leave the refresh token as it was.
+// keep takes tok over; an issuer may leave the refresh token as it was. When saving fails, saved stays
+// what Store held, so that a change there is still seen.
 func (c *Connector) keep(tok *tokenResponse) {
 	c.access, c.accessExp = tok.AccessToken, accessExpiry(tok, time.Now())
-	if refreshToken := cmp.Or(tok.RefreshToken, c.unsaved); refreshToken != "" {
-		_ = c.save(refreshToken) // save warns, and the token stays in memory
-	}
-}
-
-// save puts the refresh token into Store; "" forgets the one there. When that fails, saved stays what
-// Store held, so that a change there is still seen.
-func (c *Connector) save(refreshToken string) error {
+	refreshToken := cmp.Or(tok.RefreshToken, c.unsaved)
 	if refreshToken == "" {
-		if c.saved != "" {
-			if err := c.opts.Store.Delete(c.opts.StoreKey); err != nil {
-				return err
-			}
-		}
-	} else if err := c.opts.Store.Set(c.opts.StoreKey, refreshToken); err != nil {
+		return
+	}
+	if err := c.opts.Store.Set(c.opts.StoreKey, refreshToken); err != nil {
 		c.unsaved = refreshToken
 		if !c.storeWarned {
 			c.storeWarned = true
 			c.log.Warn(cmp.Or(c.opts.MemoryOnlyWarning, ConnectMemoryOnly), "error", err)
 		}
-		return err
-	} else {
-		c.known = true
+		return
 	}
-	c.saved, c.unsaved = refreshToken, ""
-	return nil
+	c.saved, c.unsaved, c.known = refreshToken, "", true
 }
 
 func (c *Connector) browserLogin(ctx context.Context) error {
@@ -242,9 +228,12 @@ func (c *Connector) browserLogin(ctx context.Context) error {
 	}
 	if tok.RefreshToken == "" {
 		// The stored token is the previous login's and would bring it back.
-		if err := c.save(""); err != nil {
-			return fmt.Errorf("cannot forget the previous login: %w", err)
+		if c.saved != "" {
+			if err := c.opts.Store.Delete(c.opts.StoreKey); err != nil {
+				return fmt.Errorf("cannot forget the previous login: %w", err)
+			}
 		}
+		c.saved, c.unsaved = "", ""
 	}
 	c.keep(tok)
 	return nil

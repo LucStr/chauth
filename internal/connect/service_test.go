@@ -20,8 +20,9 @@ echo "$*" >> "$RAN"
 [ "$1" = --user ] && shift
 if [ "$1" = print ] && { [ "$FAILS" = missing ] || [ -e "$RAN.gone" ]; }; then echo 'Could not find service "x" in domain for user gui: 501' >&2; exit 113; fi
 if [ "$1" = "$FAILS" ]; then echo refused >&2; exit 1; fi
-if [ "$1" = bootout ]; then touch "$RAN.gone"; fi
-if [ "$1" = bootout ] && [ "$FAILS" = slow ]; then echo 'Boot-out failed: 36: Operation now in progress' >&2; exit 36; fi
+if [ "$1" = print ] && [ -e "$RAN.stopping" ]; then : > "$RAN.gone"; fi
+if [ "$1" = bootout ] && [ "$FAILS" = slow ]; then : > "$RAN.stopping"; echo 'Boot-out failed: 36: Operation now in progress' >&2; exit 36; fi
+if [ "$1" = bootout ]; then : > "$RAN.gone"; fi
 exit 0
 `
 	bin := t.TempDir()
@@ -30,7 +31,7 @@ exit 0
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", bin) // never the real service manager
 	for _, tt := range []struct {
 		goos, action, fails string
 		installed           bool
@@ -47,7 +48,7 @@ exit 0
 		{"darwin", "install", "missing", false, "print A; bootstrap gui P", true, true},
 		{"darwin", "install", "bootout", true, "print A; bootout A", false, true},
 		{"darwin", "uninstall", "", true, "print A; bootout A; print A", true, false},
-		{"darwin", "uninstall", "slow", true, "print A; bootout A; print A", true, false},
+		{"darwin", "uninstall", "slow", true, "print A; bootout A; print A; print A", true, false},
 		{"darwin", "uninstall", "missing", true, "print A", true, false},
 		{"darwin", "uninstall", "print", true, "print A", false, true},
 		{"darwin", "uninstall", "bootout", true, "print A; bootout A", false, true},

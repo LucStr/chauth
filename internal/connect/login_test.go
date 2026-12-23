@@ -279,50 +279,53 @@ func (s lockedStore) Set(k, v string) error {
 	return s.memStore.Set(k, v)
 }
 
-// TestUnlockAfterLogin: a login made while the keychain was locked outlives the older one found there
-// once it opens, and replaces it.
+// TestUnlockAfterLogin: a login made while the keychain was locked is saved once it opens, unless
+// another login is there: either may be the newer, so neither is used and nothing is overwritten.
 func TestUnlockAfterLogin(t *testing.T) {
 	const browser = "opened the browser"
-	for _, tt := range []struct{ name, login, refresh, want, stored string }{
-		{"rotating refresh tokens", "bob", "bob", "bob", "bob"},
-		{"a refresh token that stays", "bob", "", "bob", "bob"},
-		{"no refresh token", "", "", browser, ""},
+	for _, tt := range []struct{ name, stored, refreshToken, want, after string }{
+		{"empty keychain", "", "bob", "bob", "bob"},
+		{"another login", "alice", "bob", browser, "alice"},
+		{"another login, none to save here", "alice", "", browser, "alice"},
 	} {
 		issuer := oidcIssuer(t, func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
-			who, refresh := "bob", tt.login
-			if r.PostForm.Get("grant_type") == "refresh_token" {
-				who, refresh = r.PostForm.Get("refresh_token"), tt.refresh
+			if who := r.PostForm.Get("refresh_token"); who != "" {
+				fmt.Fprintf(w, `{"access_token":%q,"expires_in":1}`, who) // the refresh token stays as it was
+				return
 			}
-			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":1}`, who, refresh)
+			fmt.Fprintf(w, `{"access_token":"bob","refresh_token":%q,"expires_in":1}`, tt.refreshToken)
 		})
 		locked, logins := true, 0
-		store := lockedStore{memStore{"k": "alice"}, &locked}
+		store := lockedStore{memStore{"k": tt.stored}, &locked}
 		c := loginConnector(t, issuer.URL, store, func(authURL string) error {
-			if logins++; logins > 1 {
-				return nil
-			}
 			u, _ := url.Parse(authURL)
+			state := u.Query().Get("state")
+			if logins++; logins > 1 {
+				state += "&error=" + browser
+			}
 			go func() {
-				if resp, err := http.Get(u.Query().Get("redirect_uri") + "?code=c&state=" + url.QueryEscape(u.Query().Get("state"))); err == nil {
+				if resp, err := http.Get(u.Query().Get("redirect_uri") + "?code=c&state=" + strings.ReplaceAll(state, " ", "+")); err == nil {
 					resp.Body.Close()
 				}
 			}()
 			return nil
 		})
-		if err := c.Login(context.Background()); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := c.Login(ctx); err != nil {
 			t.Fatal(err)
 		}
 		locked = false
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		got, _ := c.Token(ctx)
+		for range 2 {
+			got, err := c.Token(ctx)
+			if err != nil && strings.Contains(err.Error(), browser) {
+				got = browser
+			}
+			if got != tt.want || store.memStore["k"] != tt.after {
+				t.Errorf("%s: %q, %v, stored %q; want %q, %q", tt.name, got, err, store.memStore["k"], tt.want, tt.after)
+			}
+		}
 		cancel()
-		if logins > 1 {
-			got = browser
-		}
-		if got != tt.want || store.memStore["k"] != tt.stored {
-			t.Errorf("%s: %q, stored %q; want %q, %q", tt.name, got, store.memStore["k"], tt.want, tt.stored)
-		}
 	}
 }
 
