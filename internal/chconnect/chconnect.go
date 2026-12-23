@@ -95,7 +95,7 @@ func BuildEnvs(f *connect.File, o Options) ([]*Env, error) {
 			}
 			e.Tokens = connect.New(connect.Options{
 				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: cmp.Or(t.Scope, connect.LoginScope), AuthorizationDetails: details,
-				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t), MemoryOnlyWarning: o.MemoryOnlyWarning,
+				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t), Env: name, MemoryOnlyWarning: o.MemoryOnlyWarning,
 			}, log)
 		}
 		envs = append(envs, e)

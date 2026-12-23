@@ -279,14 +279,23 @@ func (s lockedStore) Set(k, v string) error {
 	return s.memStore.Set(k, v)
 }
 
+func (s lockedStore) Delete(k string) error {
+	if *s.locked {
+		return errors.New("keychain locked")
+	}
+	return s.memStore.Delete(k)
+}
+
 // TestUnlockAfterLogin: a login made while the keychain was locked is saved once it opens, unless
 // another login is there: either may be the newer, so neither is used and nothing is overwritten.
 func TestUnlockAfterLogin(t *testing.T) {
 	const browser = "opened the browser"
-	for _, tt := range []struct{ name, stored, refreshToken, want, after string }{
-		{"empty keychain", "", "bob", "bob", "bob"},
-		{"another login", "alice", "bob", browser, "alice"},
-		{"another login, none to save here", "alice", "", browser, "alice"},
+	for _, tt := range []struct{ name, stored, refreshToken, meanwhile, want, after string }{
+		{"empty keychain", "", "bob", "", "bob", "bob"},
+		{"another login", "alice", "bob", "", browser, "alice"},
+		{"another login, none to save here", "alice", "", "", browser, "alice"},
+		{"the login from before", "alice", "bob", "alice", "bob", "bob"},
+		{"another login since the last read", "alice", "bob", "carol", browser, "carol"},
 	} {
 		issuer := oidcIssuer(t, func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
@@ -296,7 +305,7 @@ func TestUnlockAfterLogin(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"access_token":"bob","refresh_token":%q,"expires_in":1}`, tt.refreshToken)
 		})
-		locked, logins := true, 0
+		locked, logins := tt.meanwhile == "", 0
 		store := lockedStore{memStore{"k": tt.stored}, &locked}
 		c := loginConnector(t, issuer.URL, store, func(authURL string) error {
 			u, _ := url.Parse(authURL)
@@ -312,8 +321,19 @@ func TestUnlockAfterLogin(t *testing.T) {
 			return nil
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var logs strings.Builder
+		c.log = slog.New(slog.NewTextHandler(&logs, nil))
+		if tt.meanwhile != "" { // read once, then locked and changed by another process
+			if tok, err := c.Token(ctx); tok != tt.stored {
+				t.Fatalf("%q, %v", tok, err)
+			}
+			locked, store.memStore["k"] = true, tt.meanwhile
+		}
 		if err := c.Login(ctx); err != nil {
 			t.Fatal(err)
+		}
+		if warned := strings.Contains(logs.String(), "could not clear"); warned != (tt.refreshToken == "") {
+			t.Errorf("%s: warned %v:\n%s", tt.name, warned, logs.String())
 		}
 		locked = false
 		for range 2 {

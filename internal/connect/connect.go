@@ -35,6 +35,8 @@ type Options struct {
 	Store       TokenStore
 	// StoreKey names the refresh token in Store.
 	StoreKey string
+	// Env names the environment in the advice of an error.
+	Env string
 	// MemoryOnlyWarning is logged once when Store refuses the refresh token; empty is connect's.
 	MemoryOnlyWarning string
 }
@@ -76,7 +78,7 @@ type Connector struct {
 	// saved is the refresh token Store holds as far as this process knows. unsaved is a newer one that
 	// Store refused, so this is its only copy.
 	saved, unsaved string
-	// known is false while saved may be older than a login made here when Store could not be read.
+	// known is false when Store could not be read at the login made here: saved is then not used.
 	known       bool
 	storeWarned bool
 	// loggingIn is read without mu: a browser login holds mu for minutes.
@@ -95,8 +97,6 @@ func New(opts Options, log *slog.Logger) *Connector {
 func (c *Connector) Login(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Only notes what is stored: should saving fail, the old login there must not count as a change.
-	c.observe()
 	return c.browserLogin(ctx)
 }
 
@@ -164,7 +164,7 @@ func (c *Connector) token(ctx context.Context, interactive bool) (string, error)
 			break
 		}
 		if err != nil {
-			return "", fmt.Errorf("%w: %w; if this persists, run `chauth login <env>`", ErrRefreshUnavailable, err)
+			return "", fmt.Errorf("%w: %w; if this persists, run `chauth login %s`", ErrRefreshUnavailable, err, c.opts.Env)
 		}
 		if !c.observe() {
 			c.keep(tok)
@@ -188,7 +188,6 @@ func (c *Connector) observe() (changed bool) {
 		return false
 	}
 	if stored == c.saved {
-		c.known = c.known || stored == ""
 		return false
 	}
 	// After a login made while Store could not be read, either one may be the newer: a new login decides.
@@ -226,14 +225,21 @@ func (c *Connector) browserLogin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Should saving fail, the previous login in Store must not count as a change.
+	stored, err := c.opts.Store.Get(c.opts.StoreKey)
+	if c.known = err == nil || errors.Is(err, keyring.ErrNotFound); c.known {
+		c.saved = stored
+	}
+	c.unsaved = ""
 	if tok.RefreshToken == "" {
 		// The stored token is the previous login's and would bring it back.
-		if c.saved != "" {
-			if err := c.opts.Store.Delete(c.opts.StoreKey); err != nil {
-				return fmt.Errorf("cannot forget the previous login: %w", err)
-			}
+		if err := c.opts.Store.Delete(c.opts.StoreKey); err == nil {
+			c.saved, c.known = "", true
+		} else if c.known && c.saved != "" {
+			return fmt.Errorf("cannot forget the previous login: %w", err)
+		} else {
+			c.log.Warn("could not clear the stored login; other commands may still use it", "error", err)
 		}
-		c.saved, c.unsaved = "", ""
 	}
 	c.keep(tok)
 	return nil

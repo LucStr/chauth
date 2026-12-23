@@ -194,6 +194,9 @@ func TestKeychainKey(t *testing.T) {
 	if len(keys) != 6 {
 		t.Errorf("shared keys: %v", keys)
 	}
+	if !keys[KeychainKey("prod", TokenConfig{Issuer: "https://i", ClientID: "c", Scope: LoginScope})] {
+		t.Error("the default scope written out needs a login of its own")
+	}
 }
 
 type memStore map[string]string

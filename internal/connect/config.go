@@ -156,7 +156,7 @@ func (f *File) Validate() error {
 // KeychainKey names an environment's refresh token in the OS keychain. A refresh token keeps the grant
 // it was made with, so a config that asks for another one needs its own login.
 func KeychainKey(name string, t TokenConfig) string {
-	asked := sha256.Sum256([]byte(t.Resource + "\n" + t.Scope + "\n" + string(t.AuthorizationDetails)))
+	asked := sha256.Sum256([]byte(t.Resource + "\n" + cmp.Or(t.Scope, LoginScope) + "\n" + string(t.AuthorizationDetails)))
 	return fmt.Sprintf("env/%s %s %s %x", name, t.Issuer, t.ClientID, asked[:8])
 }
 
