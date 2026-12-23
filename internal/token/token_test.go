@@ -2,13 +2,17 @@ package token
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,6 +119,114 @@ func TestUnknownKeyRefetch(t *testing.T) {
 		}
 		if got := fetches.Load(); got != s.want {
 			t.Fatalf("%s: %d key-set fetches, want %d", s.name, got, s.want)
+		}
+	}
+}
+
+// TestStartRetriesSilentIssuer: an issuer that accepts the first request and never answers is asked again.
+func TestStartRetriesSilentIssuer(t *testing.T) {
+	previous := discoverTimeout
+	discoverTimeout = 200 * time.Millisecond
+	defer func() { discoverTimeout = previous }()
+	for _, silent := range []string{"/.well-known/openid-configuration", "/jwks"} {
+		key, _ := rsa.GenerateKey(rand.Reader, 2048)
+		var asked atomic.Int32
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == silent && asked.Add(1) == 1 {
+				<-r.Context().Done()
+				return
+			}
+			if r.URL.Path == "/jwks" {
+				_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
+				return
+			}
+			fmt.Fprintf(w, `{"issuer":%q,"jwks_uri":%q}`, srv.URL, srv.URL+"/jwks")
+		}))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		v := NewVerifier(config.OIDC{Issuer: srv.URL, Audience: "aud", UsernameClaim: "email"})
+		v.Start(ctx, slog.New(slog.DiscardHandler))
+		if !v.Ready() {
+			t.Errorf("%s was silent once: not ready", silent)
+		}
+		cancel()
+		srv.CloseClientConnections()
+		srv.Close()
+	}
+}
+
+// TestPlainKeySetURL: keys that arrive over plain http could be anyone's.
+func TestPlainKeySetURL(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"issuer":%q,"jwks_uri":"http://keys.example.com/jwks"}`, srv.URL)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	v := NewVerifier(config.OIDC{Issuer: srv.URL, Audience: "aud"})
+	if err := v.discover(ctx); err == nil || !strings.Contains(err.Error(), "jwks_uri: http://keys.example.com must use https") {
+		t.Errorf("err %v", err)
+	}
+}
+
+// TestUnusableKeySet: a key set without a key that can sign a token is a failed fetch: working keys
+// stay, and serve does not start on it.
+func TestUnusableKeySet(t *testing.T) {
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	good := jose.JSONWebKey{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}
+	var published atomic.Value // []jose.JSONWebKey
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jwks" {
+			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: published.Load().([]jose.JSONWebKey)})
+			return
+		}
+		fmt.Fprintf(w, `{"issuer":%q,"jwks_uri":%q,"id_token_signing_alg_values_supported":["RS256"]}`, srv.URL, srv.URL+"/jwks")
+	}))
+	defer srv.Close()
+	sign := func(kid string) string {
+		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: key, KeyID: kid}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := jwt.Signed(signer).Claims(map[string]any{"iss": srv.URL, "aud": "aud", "sub": "s", "email": "a@example.com",
+			"client_id": "cli", "exp": time.Now().Add(time.Hour).Unix()}).Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name   string
+		keys   []jose.JSONWebKey
+		usable bool
+	}{
+		{"empty", []jose.JSONWebKey{}, false},
+		{"only an encryption key", []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Use: "enc"}}, false},
+		{"only an algorithm the issuer does not sign with", []jose.JSONWebKey{{Key: &ec.PublicKey, KeyID: "k1", Algorithm: "ES256", Use: "sig"}}, false},
+		{"only a key type the issuer does not sign with", []jose.JSONWebKey{{Key: &ec.PublicKey, KeyID: "k1"}}, false},
+		{"a key that names no algorithm", []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1"}}, true},
+	} {
+		v := NewVerifier(config.OIDC{Issuer: srv.URL, Audience: "aud"})
+		published.Store([]jose.JSONWebKey{good})
+		if err := v.discover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		published.Store(tt.keys)
+		k := v.keys.Load()
+		k.fetchedAt = k.fetchedAt.Add(-refetchEvery - time.Second)
+		_, _ = v.Verify(ctx, sign("unknown"))
+		if failed := !k.failedAt.IsZero(); failed == tt.usable {
+			t.Errorf("%s: counted as a failed fetch: %v", tt.name, failed)
+		}
+		if _, err := v.Verify(ctx, sign("k1")); err != nil {
+			t.Errorf("%s: a token that worked before: %v", tt.name, err)
+		}
+		if err := NewVerifier(config.OIDC{Issuer: srv.URL, Audience: "aud"}).discover(ctx); (err == nil) != tt.usable {
+			t.Errorf("%s, at the start: %v", tt.name, err)
 		}
 	}
 }

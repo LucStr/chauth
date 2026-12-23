@@ -3,6 +3,9 @@ package token
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +63,12 @@ func (v *Verifier) Start(ctx context.Context, log *slog.Logger) {
 	}
 }
 
+// discoverTimeout bounds one attempt, so an issuer that accepts and never answers is asked again.
+var discoverTimeout = 15 * time.Second
+
 func (v *Verifier) discover(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, discoverTimeout)
+	defer cancel()
 	provider, err := oidc.NewProvider(ctx, v.cfg.Issuer)
 	if err != nil {
 		return err
@@ -82,7 +90,10 @@ func (v *Verifier) discover(ctx context.Context) error {
 	if len(algs) == 0 {
 		algs = []string{oidc.RS256}
 	}
-	keys := &keySet{url: meta.JWKSURL, every: refetchEvery}
+	if err := config.CheckIssuerURL(meta.JWKSURL); err != nil {
+		return fmt.Errorf("jwks_uri: %w", err)
+	}
+	keys := &keySet{url: meta.JWKSURL, every: refetchEvery, algs: algs}
 	if err := keys.fetch(ctx); err != nil {
 		return err
 	}
@@ -106,6 +117,8 @@ const retryAfter = time.Second
 type keySet struct {
 	url   string
 	every time.Duration
+	// algs are the signing algorithms the verifier accepts.
+	algs []string
 
 	mu        sync.Mutex
 	keys      []jose.JSONWebKey
@@ -196,11 +209,33 @@ func (k *keySet) get(ctx context.Context) ([]jose.JSONWebKey, error) {
 	var keys []jose.JSONWebKey
 	for _, raw := range set.Keys {
 		var key jose.JSONWebKey
-		if json.Unmarshal(raw, &key) == nil && key.Use != "enc" && key.IsPublic() {
+		if json.Unmarshal(raw, &key) == nil && key.Use != "enc" && key.IsPublic() && k.signs(key) {
 			keys = append(keys, key)
 		}
 	}
+	// Storing no key would replace working ones and refuse every token until the next fetch.
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("GET %s: no usable signing key", k.url)
+	}
 	return keys, nil
+}
+
+// signs reports whether key fits one of the accepted algorithms, by its own alg or by its type.
+func (k *keySet) signs(key jose.JSONWebKey) bool {
+	if key.Algorithm != "" {
+		return slices.Contains(k.algs, key.Algorithm)
+	}
+	return slices.ContainsFunc(k.algs, func(alg string) bool {
+		switch pub := key.Key.(type) {
+		case *rsa.PublicKey:
+			return alg[:2] == "RS" || alg[:2] == "PS"
+		case *ecdsa.PublicKey:
+			return alg == map[int]string{256: string(jose.ES256), 384: string(jose.ES384), 521: string(jose.ES512)}[pub.Curve.Params().BitSize]
+		case ed25519.PublicKey:
+			return alg == string(jose.EdDSA)
+		}
+		return false
+	})
 }
 
 // Ready reports whether discovery and the first JWKS fetch succeeded.

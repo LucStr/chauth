@@ -44,6 +44,9 @@ func TestValidate(t *testing.T) {
 	}{
 		{"valid with defaults", func(*Config) {}, ""},
 		{"no allowed clients", func(c *Config) { c.OIDC.AllowedClients = nil }, "oidc.allowedClients must list"},
+		{"plain http issuer", func(c *Config) { c.OIDC.Issuer = "http://auth.example.com/" }, "oidc.issuer: http://auth.example.com must use https"},
+		{"issuer without a scheme", func(c *Config) { c.OIDC.Issuer = "auth.example.com" }, "oidc.issuer: must be an https:// URL"},
+		{"plain http issuer on this machine", func(c *Config) { c.OIDC.Issuer = "http://localhost:5000/" }, ""},
 		{"cli client not allowed", func(c *Config) { c.CLIClientID = "other-cli" }, `cliClientId "other-cli" must be listed`},
 		{"lease longer than connection age", func(c *Config) { c.Limits.MaxConnectionAge = 3600e9; c.Limits.LeaseDuration = 7200e9 }, "leaseDuration must not exceed"},
 		{"plain http upstream", func(c *Config) { c.Instances[0].HTTP = "http://ch:8123" }, "must be an https:// URL"},

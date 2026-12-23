@@ -175,6 +175,9 @@ func (c *Config) Validate() error {
 	req(c.TLS.CertFile, "tls.certFile")
 	req(c.TLS.KeyFile, "tls.keyFile")
 	req(c.OIDC.Issuer, "oidc.issuer")
+	if err := config.CheckIssuerURL(c.OIDC.Issuer); err != nil && c.OIDC.Issuer != "" {
+		add("oidc.issuer: %v", err)
+	}
 	req(c.OIDC.Audience, "oidc.audience")
 	req(c.RBAC.Dir, "rbac.dir")
 	if len(c.OIDC.AllowedClients) == 0 {
