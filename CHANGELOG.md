@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Breaking for rules files with YAML aliases: every action, name and field must be written in place, so
+  that a rule means what a reviewer reads. A field given twice (also what a missing `---` between two
+  objects gives) is refused too. Run `chauth lint` on your rules before upgrading: a running serve keeps
+  its last valid rules, but one that starts on refused rules is not ready.
+- Upgrade: everyone with a browser login logs in once more, because the stored login now belongs to the
+  resource, scope and details it was made with. Restart `chauth connect`, or run `chauth service
+  install` with the `--config` you used before, right after upgrading: an older one keeps using the old entry, which `chauth login` and
+  `logout` no longer touch. Delete that entry by hand: service `chauth`, account
+  `env/<env> <issuer> <clientId>`.
+- Breaking for issuers on plain http: the issuer, its login and token addresses and its key set must use
+  `https://`, except on a loopback address. Before upgrading check serve's `oidc.issuer`, the `jwks_uri`
+  the issuer publishes, and `token.issuer` in `connect.yaml`, where one such environment stops them all.
+- Fix: the keychain decides which login `chauth connect` uses. A `chauth login` or `ls` in another process
+  no longer breaks a running connector, and a `logout` there now reaches it; either applies when the
+  current access token runs out. A token that could not be saved still lives in memory only; if the
+  keychain opens later and holds another login, `connect` asks for a new one.
+- Fix: only the issuer's `invalid_grant` asks for a new login. Any other failed refresh is reported as a
+  network error (HTTP 502, code 210) and opens no browser. An explicit login never falls back to the
+  stored one, and a callback that belongs to another login no longer ends it.
+- Fix: the connector refuses a discovery document of another issuer, and a token request follows no
+  redirect.
+- Fix: serve gives up on a silent issuer after 15 s and asks again, instead of waiting forever at the
+  start.
+- Fix: an empty key set, or one without a usable signing key, counts as a failed fetch and no longer
+  replaces working keys.
+- Fix: `chauth service install` restarts a service that already runs, which cuts its open connections
+  after 5 s on Linux, and `service uninstall` reports a service it cannot stop instead of removing its file.
+  If an earlier uninstall left the service running, run `service install`, then `service uninstall`.
 - Temp users name their person: `chauth_tmp_<person>_<sub8>_<nonce><rand6>`, for example
   `chauth_tmp_mari_1b9d6bcd_k3v7qpm2xw4c`, where `<person>` is the user name before the `@`. Without a
   readable one the old shape stays. `log_comment` still holds the exact user.

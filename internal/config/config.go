@@ -4,8 +4,12 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -80,6 +84,19 @@ func (o *OIDC) ApplyDefaults() {
 
 func (o OIDC) FoldUsername() bool {
 	return o.UsernameCaseInsensitive == nil || *o.UsernameCaseInsensitive
+}
+
+// CheckIssuerURL wants https for an address of the token issuer; plain http only on this machine.
+func CheckIssuerURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return errors.New("must be an https:// URL")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Scheme == "https" || u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && ip.IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("%s://%s must use https", u.Scheme, u.Host)
 }
 
 func (r *RBAC) ApplyDefaults() {

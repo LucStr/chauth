@@ -38,7 +38,6 @@ func TestEnvCommands(t *testing.T) {
 	store := memStore{}
 	keychain = store
 	host := strings.TrimPrefix(serve.URL, "https://")
-	key := connect.KeychainKey("prod", connect.TokenConfig{Issuer: "https://auth.example.com/", ClientID: "cli"})
 
 	steps := []struct {
 		args    []string
@@ -55,8 +54,16 @@ func TestEnvCommands(t *testing.T) {
 		{[]string{"remove", "prod", "--config", cfg}, "", 0, false, true},
 	}
 	for _, s := range steps {
+		before, err := connect.LoadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := "none"
+		if e := before.Environments["prod"]; e != nil {
+			key = connect.KeychainKey("prod", e.Token)
+		}
 		store[key] = "refresh"
-		err := envCmd(s.args)
+		err = envCmd(s.args)
 		if (err == nil) != (s.err == "") || err != nil && !strings.Contains(err.Error(), s.err) {
 			t.Fatalf("%v: err %v, want %q", s.args, err, s.err)
 		}

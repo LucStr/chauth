@@ -181,6 +181,24 @@ func TestAccessExpiry(t *testing.T) {
 	}
 }
 
+// TestKeychainKey: a login is not shared with a config that asks for another grant.
+func TestKeychainKey(t *testing.T) {
+	keys := map[string]bool{
+		KeychainKey("prod", TokenConfig{Issuer: "https://i", ClientID: "c"}):                                     true,
+		KeychainKey("prod", TokenConfig{Issuer: "https://i", ClientID: "c", AuthorizationDetails: []byte(`[]`)}): true,
+		KeychainKey("prod", TokenConfig{Issuer: "https://i", ClientID: "c", Scope: "openid"}):                    true,
+		KeychainKey("prod", TokenConfig{Issuer: "https://i", ClientID: "c", Resource: "https://r"}):              true,
+		KeychainKey("test", TokenConfig{Issuer: "https://i", ClientID: "c"}):                                     true,
+		"env/prod https://i c": true, // of v0.5: may hold a wider grant than the config now asks for
+	}
+	if len(keys) != 6 {
+		t.Errorf("shared keys: %v", keys)
+	}
+	if !keys[KeychainKey("prod", TokenConfig{Issuer: "https://i", ClientID: "c", Scope: LoginScope})] {
+		t.Error("the default scope written out needs a login of its own")
+	}
+}
+
 type memStore map[string]string
 
 func (m memStore) Get(k string) (string, error) { return m[k], nil }
@@ -192,7 +210,7 @@ func TestTokenWithoutLogin(t *testing.T) {
 	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			fmt.Fprintf(w, `{"authorization_endpoint":"http://%s/authorize","token_endpoint":"http://%s/token"}`, r.Host, r.Host)
+			fmt.Fprintf(w, `{"issuer":"http://%s","authorization_endpoint":"http://%s/authorize","token_endpoint":"http://%s/token"}`, r.Host, r.Host, r.Host)
 		case "/token":
 			_ = r.ParseForm()
 			if r.PostForm.Get("refresh_token") != "good" {

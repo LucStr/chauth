@@ -23,7 +23,7 @@ chauth connect   # then: clickhouse-client -d prod/core, curl localhost:8123 --d
 | `accessHelp` | none | appended to every "no binding grants it" denial: where to ask for access |
 | `cliClientId` | none | the public OIDC client people log in with, listed in `oidc.allowedClients`; discovery publishes it, and `chauth env add` refuses a server without it |
 | `tls.certFile`, `tls.keyFile` | required | certificate of both listeners |
-| `oidc.issuer`, `oidc.audience` | required | token issuer and audience |
+| `oidc.issuer`, `oidc.audience` | required | token issuer (`https://`, plain http only on a loopback address) and audience |
 | `oidc.allowedClients` | required, non-empty | clients whose tokens are accepted; startup fails when empty |
 | `oidc.requireDetailsClients` | none | clients whose tokens must carry [`authorization_details`](#authorization-details); a token from one without the claim is refused, so an agent's token can never fall back to the bindings alone. Leave people's CLI clients out |
 | `oidc.usernameClaim` / `groupsClaim` / `clientIdClaim` | `email` / `groups` / `client_id` | claim names; the client id falls back to `azp` |
@@ -256,7 +256,7 @@ because `clickhouse-client` answers it with a password prompt.
 | --- | --- | --- |
 | 497 `ACCESS_DENIED` | token missing, refused or expired; no binding; a web page at the connector | 401, or 403 for a valid token or a web page |
 | 81 `UNKNOWN_DATABASE` | unknown environment, instance or database | 400 |
-| 210 `NETWORK_ERROR` | upstream or serve unreachable, temp user not created | 502 / 503 |
+| 210 `NETWORK_ERROR` | upstream or serve unreachable, temp user not created, or a stored login the connector cannot refresh right now | 502 / 503 |
 | 202 `TOO_MANY_SIMULTANEOUS_QUERIES` | `maxConnectionsPerUser` reached | 429 |
 | 101 `UNEXPECTED_PACKET_FROM_CLIENT` | the connector got something other than a Hello | (native only) |
 
@@ -283,8 +283,10 @@ and its stored login forgotten, unless it reads a token file or names another is
 replaces it anyway); its listeners stay. It then logs in, unless `--no-login`. `chauth env list` lists
 the environments, `chauth env remove <name>` drops one with its listeners and stored login. The file
 is rewritten with mode `0600`, so comments in it are lost. A running `chauth connect` (or service)
-keeps the environments and refresh tokens it started with, and can store the old login again: stop
-it before either command and start it afterwards.
+keeps the environments it started with, and logs in again to one that is gone when a native client
+asks for it: stop it before either command and start it afterwards. `chauth login`, `logout` and `ls`
+need no restart: `connect` reads the keychain at every refresh, so what they left there applies once
+its current access token runs out. To cut it off at once, stop it.
 
 - `environments.<env>.server`: serve's native `host:port`; `httpServer`: serve's `https://` URL,
   which also answers `GET /.well-known/chauth` and `GET /v1/access` (used by `chauth ls`, see
@@ -292,7 +294,7 @@ it before either command and start it afterwards.
   `serverCA`: a PEM file to trust instead of the system roots (also top-level for every environment).
 - `environments.<env>.token`: `login: browser` with `issuer`, `clientId`, `resource`, `scope`
   and `authorizationDetails`, the list sent as the `authorization_details` parameter of the login
-  (refresh token in the OS keychain under `chauth`, never on disk; without a working keychain `chauth connect` logs in at startup and keeps it in memory until it exits), or `file`, `field`, `statusFile` (re-read on
+  (refresh token in the OS keychain under `chauth`, one per environment and requested access, never on disk; without a working keychain `chauth connect` logs in at startup and keeps it in memory until it exits), or `file`, `field`, `statusFile` (re-read on
   every connection; [ADR 0004](adr/0004-tokens-from-login-or-file.md)).
   Without `authorizationDetails` the environment's tokens reach read only; `chauth login <env>`
   prints the value to add, one row `{"type": <details_type>, "locations": [<audience>], "identifier":

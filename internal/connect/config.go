@@ -2,6 +2,7 @@ package connect
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/LucStr/chauth/internal/chapi"
+	"github.com/LucStr/chauth/internal/config"
 )
 
 // File is connect.yaml.
@@ -117,6 +119,8 @@ func (f *File) Validate() error {
 		case t.Login == "browser":
 			if t.Issuer == "" || t.ClientID == "" {
 				errs = append(errs, fmt.Errorf("environment %s: a browser login needs issuer and clientId", name))
+			} else if err := config.CheckIssuerURL(t.Issuer); err != nil {
+				errs = append(errs, fmt.Errorf("environment %s: token.issuer: %w", name, err))
 			}
 			var rows []json.RawMessage
 			if t.AuthorizationDetails != nil && (json.Unmarshal(t.AuthorizationDetails, &rows) != nil || rows == nil) {
@@ -149,9 +153,11 @@ func (f *File) Validate() error {
 	return errors.Join(errs...)
 }
 
-// KeychainKey names an environment's refresh token in the OS keychain.
+// KeychainKey names an environment's refresh token in the OS keychain. A refresh token keeps the grant
+// it was made with, so a config that asks for another one needs its own login.
 func KeychainKey(name string, t TokenConfig) string {
-	return "env/" + name + " " + t.Issuer + " " + t.ClientID
+	asked := sha256.Sum256([]byte(t.Resource + "\n" + cmp.Or(t.Scope, LoginScope) + "\n" + string(t.AuthorizationDetails)))
+	return fmt.Sprintf("env/%s %s %s %x", name, t.Issuer, t.ClientID, asked[:8])
 }
 
 // Save writes connect.yaml through a temporary file, readable by the owner only.

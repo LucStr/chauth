@@ -95,7 +95,7 @@ func BuildEnvs(f *connect.File, o Options) ([]*Env, error) {
 			}
 			e.Tokens = connect.New(connect.Options{
 				Issuer: t.Issuer, ClientID: t.ClientID, Resource: t.Resource, Scope: cmp.Or(t.Scope, connect.LoginScope), AuthorizationDetails: details,
-				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t), MemoryOnlyWarning: o.MemoryOnlyWarning,
+				CallbackPort: o.CallbackPort, OpenBrowser: o.OpenBrowser, Store: o.Store, StoreKey: connect.KeychainKey(name, t), Env: name, MemoryOnlyWarning: o.MemoryOnlyWarning,
 			}, log)
 		}
 		envs = append(envs, e)
@@ -214,22 +214,17 @@ func (c *Connector) LogInMissing(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		src, ok := c.envs[name].Tokens.(interface {
-			Token(context.Context) (string, error)
-			TokenWithoutLogin(context.Context) (string, error)
-		})
+		src, ok := c.envs[name].Tokens.(*connect.Connector)
 		if !ok {
 			continue
 		}
-		_, err := src.TokenWithoutLogin(ctx)
-		if errors.Is(err, connect.ErrLoginInProgress) {
+		_, err := src.Token(ctx)
+		if err == nil || ctx.Err() != nil {
 			continue
 		}
-		if errors.Is(err, connect.ErrLoginRequired) {
-			c.log.Info("not logged in; logging in", "env", name)
-			_, err = src.Token(ctx)
-		}
-		if err != nil && ctx.Err() == nil {
+		if errors.Is(err, connect.ErrRefreshUnavailable) {
+			c.log.Warn(fmt.Sprintf("%s: %v; the next request tries again", name, err), "env", name)
+		} else {
 			c.log.Warn(fmt.Sprintf("could not log in to %s: %v; restart chauth connect to try again (with a working keychain, chauth login %s also works)", name, err, name), "env", name)
 		}
 	}

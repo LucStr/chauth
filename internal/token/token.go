@@ -60,7 +60,12 @@ func (v *Verifier) Start(ctx context.Context, log *slog.Logger) {
 	}
 }
 
+// discoverTimeout bounds one attempt, so an issuer that accepts and never answers is asked again.
+var discoverTimeout = 15 * time.Second
+
 func (v *Verifier) discover(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, discoverTimeout)
+	defer cancel()
 	provider, err := oidc.NewProvider(ctx, v.cfg.Issuer)
 	if err != nil {
 		return err
@@ -81,6 +86,9 @@ func (v *Verifier) discover(ctx context.Context) error {
 	}
 	if len(algs) == 0 {
 		algs = []string{oidc.RS256}
+	}
+	if err := config.CheckIssuerURL(meta.JWKSURL); err != nil {
+		return fmt.Errorf("jwks_uri: %w", err)
 	}
 	keys := &keySet{url: meta.JWKSURL, every: refetchEvery}
 	if err := keys.fetch(ctx); err != nil {
@@ -199,6 +207,10 @@ func (k *keySet) get(ctx context.Context) ([]jose.JSONWebKey, error) {
 		if json.Unmarshal(raw, &key) == nil && key.Use != "enc" && key.IsPublic() {
 			keys = append(keys, key)
 		}
+	}
+	// Storing no key would replace working ones and refuse every token until the next fetch.
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("GET %s: no usable signing key", k.url)
 	}
 	return keys, nil
 }
