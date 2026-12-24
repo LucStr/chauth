@@ -845,7 +845,8 @@ func TestTempUsers(t *testing.T) {
 	if !strings.HasPrefix(a.User, "chauth_tmp_alice_sub1") || !exists(a.User) {
 		t.Errorf("user %s not created", a.User)
 	}
-	if got := mustRoot(t, "SHOW CREATE USER "+a.User); !strings.Contains(got, "readonly = 2 CONST") || !strings.Contains(got, "log_comment = \\'"+chtest.User+"\\' CONST") || !strings.Contains(got, "VALID UNTIL") {
+	if got := mustRoot(t, "SHOW CREATE USER "+a.User); !strings.Contains(got, "readonly = 2 CONST") || !strings.Contains(got, "log_comment = \\'"+chtest.User+"\\' CONST") || !strings.Contains(got, "VALID UNTIL") ||
+		!strings.Contains(got, "DEFAULT ROLE chauth_core_read") {
 		t.Errorf("create statement: %s", got)
 	}
 	w := acquire(chusers.Key{Subject: "sub-1", Email: chtest.User, Level: rbac.Write, Roles: []string{"chauth_core_write"}})
@@ -1068,7 +1069,7 @@ func TestMixedCaseDatabase(t *testing.T) {
 	mustRoot(t, "SYSTEM FLUSH LOGS")
 	got := mustRoot(t, "SELECT arrayStringConcat(groupArray(toString(type) || ' ' || replaceRegexpOne(query, 'BY .* VALID', 'BY ? VALID')), '\\n') FROM system.query_log "+
 		"WHERE user = 'chauth_admin' AND query LIKE '%"+tmp+"%' AND type != 'QueryStart'")
-	for _, want := range []string{"QueryFinish GRANT `chauth_Mixed_read` TO `chauth_tmp_", "QueryFinish CREATE USER chauth_tmp_", "QueryFinish DROP USER IF EXISTS `chauth_tmp_"} {
+	for _, want := range []string{"QueryFinish CREATE USER chauth_tmp_", "DEFAULT ROLE chauth_Mixed_read SETTINGS", "QueryFinish DROP USER IF EXISTS `chauth_tmp_"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("query_log lacks %q:\n%s", want, got)
 		}
@@ -1483,9 +1484,9 @@ func TestSelfTest(t *testing.T) {
 	}{
 		{"password rejected by the policy", nil, true, "self-test: create temp user", "Invalid password", ""},
 		{"a database's role does not exist", func(c *chconfig.Config) { c.Instances[0].Databases = append(c.Instances[0].Databases, "nodb") },
-			false, "self-test: grant roles to temp user", "chauth_nodb_read", ""},
+			false, "self-test: create temp user", "chauth_nodb_read", ""},
 		{"admin lacks ADMIN OPTION on a role", func(c *chconfig.Config) { c.Instances[0].Roles = append(c.Instances[0].Roles, "chauth_noadmin") },
-			false, "self-test: grant roles to temp user", "chauth_noadmin", "GRANT chauth_noadmin TO chauth_admin WITH ADMIN OPTION"},
+			false, "self-test: create temp user", "chauth_noadmin", "GRANT chauth_noadmin TO chauth_admin WITH ADMIN OPTION"},
 		{"host restriction excludes chauth", func(c *chconfig.Config) { c.Instances[0].TempUserHostIPs = []string{"192.0.2.0/24"} },
 			false, "self-test: first login of temp user", "code 516", ""},
 	}

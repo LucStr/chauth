@@ -33,6 +33,10 @@
 - Temp users name their person: `chauth_tmp_<person>_<sub8>_<nonce><rand6>`, for example
   `chauth_tmp_mari_1b9d6bcd_k3v7qpm2xw4c`, where `<person>` is the user name before the `@`. Without a
   readable one the old shape stays. `log_comment` still holds the exact user.
+- Fix: on a replicated cluster a new temp user's first query could fail with `ACCESS_DENIED` on a
+  database its roles cover, when it reached a replica that had the user but not yet its separate
+  `GRANT` of roles. Roles now go in `CREATE USER … DEFAULT ROLE`, so a replica that knows the user
+  knows its roles. The self-test reports a missing or ungrantable role under `create temp user`.
 
 ## v0.5.0
 

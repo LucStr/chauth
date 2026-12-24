@@ -283,6 +283,8 @@ func (m *Manager) forget(e *entry) {
 }
 
 func (m *Manager) create(ctx context.Context, e *entry, k Key) error {
+	// Roles go in CREATE USER, not a later GRANT: a replica can serve the user before a separate
+	// statement reaches it, and the user's first query then lands there without its roles.
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE USER %s IDENTIFIED WITH sha256_password BY %s VALID UNTIL %s",
 		Ident(e.name), Literal(e.password), Literal(e.validUntil.UTC().Format(time.DateTime)+" UTC"))
@@ -292,6 +294,13 @@ func (m *Manager) create(ctx context.Context, e *entry, k Key) error {
 			hosts[i] = "IP " + Literal(h)
 		}
 		b.WriteString(" HOST " + strings.Join(hosts, ", "))
+	}
+	if len(k.Roles) > 0 {
+		quoted := make([]string, len(k.Roles))
+		for i, r := range k.Roles {
+			quoted[i] = Ident(r)
+		}
+		b.WriteString(" DEFAULT ROLE " + strings.Join(quoted, ", "))
 	}
 	b.WriteString(" SETTINGS log_comment = " + Literal(k.Email) + " CONST")
 	if k.Level < rbac.Write {
@@ -306,16 +315,7 @@ func (m *Manager) create(ctx context.Context, e *entry, k Key) error {
 		m.opts.Log.Info("temp user created", "temp_user", e.name, "sub", k.Subject, "user", k.Email, "level", k.Level.String(), "roles", k.Roles)
 	}
 	var err error
-	if len(k.Roles) > 0 {
-		quoted := make([]string, len(k.Roles))
-		for i, r := range k.Roles {
-			quoted[i] = Ident(r)
-		}
-		if err = m.admin.Exec(ctx, "GRANT "+strings.Join(quoted, ", ")+" TO "+Ident(e.name)); err != nil {
-			err = &StepError{Step: "grant roles to temp user", Err: err}
-		}
-	}
-	if stmt := grantTables(k, e.name); err == nil && stmt != "" {
+	if stmt := grantTables(k, e.name); stmt != "" {
 		if err = m.admin.Exec(ctx, stmt); err != nil {
 			err = &StepError{Step: "grant tables to temp user", Err: err}
 		}
