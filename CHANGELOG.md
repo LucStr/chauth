@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
 
 - Breaking for rules files with YAML aliases: every action, name and field must be written in place, so
   that a rule means what a reviewer reads. A field given twice (also what a missing `---` between two
@@ -8,9 +8,9 @@
   its last valid rules, but one that starts on refused rules is not ready.
 - Upgrade: everyone with a browser login logs in once more, because the stored login now belongs to the
   resource, scope and details it was made with. Restart `chauth connect`, or run `chauth service
-  install` with the `--config` you used before, right after upgrading: an older one keeps using the old entry, which `chauth login` and
-  `logout` no longer touch. Delete that entry by hand: service `chauth`, account
-  `env/<env> <issuer> <clientId>`.
+  install` with the `--config` you used before, right after upgrading: an older one keeps using the old
+  entry, which `chauth login` and `logout` no longer touch. Delete that entry by hand: service `chauth`,
+  account `env/<env> <issuer> <clientId>`.
 - Breaking for issuers on plain http: the issuer, its login and token addresses and its key set must use
   `https://`, except on a loopback address. Before upgrading check serve's `oidc.issuer`, the `jwks_uri`
   the issuer publishes, and `token.issuer` in `connect.yaml`, where one such environment stops them all.
@@ -30,13 +30,16 @@
 - Fix: `chauth service install` restarts a service that already runs, which cuts its open connections
   after 5 s on Linux, and `service uninstall` reports a service it cannot stop instead of removing its file.
   If an earlier uninstall left the service running, run `service install`, then `service uninstall`.
-- Temp users name their person: `chauth_tmp_<person>_<sub8>_<nonce><rand6>`, for example
-  `chauth_tmp_mari_1b9d6bcd_k3v7qpm2xw4c`, where `<person>` is the user name before the `@`. Without a
-  readable one the old shape stays. `log_comment` still holds the exact user.
 - Fix: on a replicated cluster a new temp user's first query could fail with `ACCESS_DENIED` on a
   database its roles cover, when it reached a replica that had the user but not yet its separate
   `GRANT` of roles. Roles now go in `CREATE USER … DEFAULT ROLE`, so a replica that knows the user
   knows its roles. The self-test reports a missing or ungrantable role under `create temp user`.
+
+## v0.6.0
+
+- Temp users name their person: `chauth_tmp_<person>_<sub8>_<nonce><rand6>`, for example
+  `chauth_tmp_mari_1b9d6bcd_k3v7qpm2xw4c`, where `<person>` is the user name before the `@`. Without a
+  readable one the old shape stays. `log_comment` still holds the exact user.
 
 ## v0.5.0
 
