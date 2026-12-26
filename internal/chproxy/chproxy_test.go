@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -912,6 +913,128 @@ func TestTempUsers(t *testing.T) {
 	}
 }
 
+// TestAdminConnectionReset: the upstream drops a kept-alive connection as a statement arrives, after or
+// before running it. The statement goes out again on a new connection, and running twice changes nothing.
+func TestAdminConnectionReset(t *testing.T) {
+	cert, err := tls.LoadX509KeyPair(shared.CertFile, shared.KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cut func(stmt string) (drop, run bool)
+	var conns atomic.Int32
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stmt, _ := io.ReadAll(r.Body)
+		drop, run := cut(string(stmt))
+		if !drop || run {
+			req, _ := http.NewRequest(http.MethodPost, "http://"+shared.PlainHTTP+"/", bytes.NewReader(stmt))
+			req.Header = r.Header
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer resp.Body.Close()
+			if !drop {
+				maps.Copy(w.Header(), resp.Header)
+				w.WriteHeader(resp.StatusCode)
+				_, _ = io.Copy(w, resp.Body)
+				return
+			}
+		}
+		conn, _, _ := http.NewResponseController(w).Hijack()
+		tcp := conn.(*tls.Conn).NetConn()
+		_ = tcp.(*net.TCPConn).SetLinger(0) // a reset, not a close
+		tcp.Close()
+	}))
+	up.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	up.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	up.StartTLS()
+	defer up.Close()
+	in := chconfig.Instance{Name: "main", HTTP: up.URL, CAFile: shared.CertFile, TLSServerName: "localhost",
+		CredentialsFile: shared.CredFile, TempUserPrefix: "chauth_tmp_", TLSMode: "verify-full"}
+	ctx := context.Background()
+	key := chusers.Key{Subject: "reset", Email: "reset@example.com", Level: rbac.Write, Roles: []string{"chauth_core_read"},
+		Tables: []rbac.TableGrant{{Database: "core", Table: "items", Verb: "insert"}}}
+	const own = "startsWith(name, 'chauth_tmp_reset_')"
+	never := func(string) (bool, bool) { return false, false }
+
+	for _, stmt := range []string{"CREATE USER", "GRANT", "SELECT 1", "DROP USER", "SELECT name"} {
+		for _, run := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, run %v", stmt, run), func(t *testing.T) {
+				cut = never
+				admin, err := chusers.NewAdmin(in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := chusers.NewManager(admin, in, chusers.Options{LeaseDuration: time.Hour, MaxConnectionAge: time.Hour, IdleTTL: time.Hour})
+				if err := admin.Ping(ctx); err != nil { // from here on the connection is a reused one
+					t.Fatal(err)
+				}
+				cuts := 0
+				cut = func(s string) (bool, bool) {
+					if cuts > 0 || !strings.HasPrefix(s, stmt) {
+						return false, false
+					}
+					cuts++
+					return true, run
+				}
+				l, err := m.Acquire(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := mustRoot(t, "SELECT count() FROM system.users WHERE "+own); got != "1" {
+					t.Errorf("%s temp users, want 1", got)
+				}
+				if got := mustRoot(t, "SHOW GRANTS FOR "+l.User); !strings.Contains(got, "chauth_core_read") || !strings.Contains(got, "INSERT ON core.items") {
+					t.Errorf("grants: %s", got)
+				}
+				if err := admin.Login(ctx, l.User, l.Password); err != nil {
+					t.Errorf("login: %v", err)
+				}
+				if _, err := m.Sweep(ctx); err != nil {
+					t.Errorf("sweep: %v", err)
+				}
+				l.Release()
+				m.Close(ctx)
+				if got := mustRoot(t, "SELECT count() FROM system.users WHERE "+own); got != "0" || cuts != 1 {
+					t.Errorf("%s temp users left, %d connections cut; want 0 and 1", got, cuts)
+				}
+			})
+		}
+	}
+
+	t.Run("the answer never comes", func(t *testing.T) {
+		cut = func(s string) (bool, bool) { return strings.HasPrefix(s, "CREATE USER"), true }
+		admin, _ := chusers.NewAdmin(in)
+		m := chusers.NewManager(admin, in, chusers.Options{LeaseDuration: time.Hour, MaxConnectionAge: time.Hour, IdleTTL: time.Hour})
+		if _, err := m.Acquire(ctx, key); err == nil {
+			t.Error("a user whose creation was never confirmed was handed out")
+		}
+		if got := mustRoot(t, "SELECT count() FROM system.users WHERE "+own); got != "0" {
+			t.Errorf("%s temp users left, want 0", got)
+		}
+	})
+
+	t.Run("an idle connection is not used again", func(t *testing.T) {
+		cut = never
+		admin, _ := chusers.NewAdmin(in)
+		conns.Store(0)
+		for range 2 {
+			if err := admin.Ping(ctx); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(3500 * time.Millisecond)
+		}
+		if got := conns.Load(); got != 2 {
+			t.Errorf("%d connections, want 2", got)
+		}
+	})
+}
+
 // TestRulesChange checks that a changed binding gives the next request a new temp user, and that
 // a stopped server drops its users.
 func TestRulesChange(t *testing.T) {
@@ -1069,7 +1192,7 @@ func TestMixedCaseDatabase(t *testing.T) {
 	mustRoot(t, "SYSTEM FLUSH LOGS")
 	got := mustRoot(t, "SELECT arrayStringConcat(groupArray(toString(type) || ' ' || replaceRegexpOne(query, 'BY .* VALID', 'BY ? VALID')), '\\n') FROM system.query_log "+
 		"WHERE user = 'chauth_admin' AND query LIKE '%"+tmp+"%' AND type != 'QueryStart'")
-	for _, want := range []string{"QueryFinish CREATE USER chauth_tmp_", "DEFAULT ROLE chauth_Mixed_read SETTINGS", "QueryFinish DROP USER IF EXISTS `chauth_tmp_"} {
+	for _, want := range []string{"QueryFinish CREATE USER IF NOT EXISTS chauth_tmp_", "DEFAULT ROLE chauth_Mixed_read SETTINGS", "QueryFinish DROP USER IF EXISTS `chauth_tmp_"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("query_log lacks %q:\n%s", want, got)
 		}

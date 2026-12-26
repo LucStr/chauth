@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.7.1
+
+- Fix: a connection that ClickHouse, or a load balancer in front of it, drops while idle no longer fails
+  the creation of a temp user, a grant, a drop, a sweep or a readiness check: chauth sends its own
+  statement again on a new connection. People's queries are still never sent twice; their connections are
+  now kept idle for 3 s instead of 60 s, which makes such a failure rarer (HTTP only).
+- Fix: a temp user whose creation got no answer is dropped at once instead of staying until it expires.
+
 ## v0.7.0
 
 - Breaking for rules files with YAML aliases: every action, name and field must be written in place, so
