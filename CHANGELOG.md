@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.1
 
 - Fix: a connection that ClickHouse, or a load balancer in front of it, drops while idle no longer fails
   the creation of a temp user, a grant, a drop, a sweep or a readiness check: chauth sends its own
