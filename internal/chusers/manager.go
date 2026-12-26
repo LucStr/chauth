@@ -285,8 +285,9 @@ func (m *Manager) forget(e *entry) {
 func (m *Manager) create(ctx context.Context, e *entry, k Key) error {
 	// Roles go in CREATE USER, not a later GRANT: a replica can serve the user before a separate
 	// statement reaches it, and the user's first query then lands there without its roles.
+	// IF NOT EXISTS, since Exec may run it twice; the name is new, so an existing user is this very one.
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE USER %s IDENTIFIED WITH sha256_password BY %s VALID UNTIL %s",
+	fmt.Fprintf(&b, "CREATE USER IF NOT EXISTS %s IDENTIFIED WITH sha256_password BY %s VALID UNTIL %s",
 		Ident(e.name), Literal(e.password), Literal(e.validUntil.UTC().Format(time.DateTime)+" UTC"))
 	if len(m.hosts) > 0 {
 		hosts := make([]string, len(m.hosts))
@@ -306,16 +307,19 @@ func (m *Manager) create(ctx context.Context, e *entry, k Key) error {
 	if k.Level < rbac.Write {
 		b.WriteString(", readonly = 2 CONST")
 	}
-	if err := m.admin.Exec(ctx, b.String()); err != nil {
+	err := m.admin.Exec(ctx, b.String())
+	if refused := (*Error)(nil); errors.As(err, &refused) && refused.Code != 0 {
 		return &StepError{Step: "create temp user", Err: err}
+	} else if err != nil {
+		// Without an answer the user may exist, so it counts as created and is dropped below.
+		err = &StepError{Step: "create temp user", Err: err}
 	}
 	if !e.selfTest {
 		m.created.Add(ctx, 1)
 		m.live.Add(ctx, 1)
 		m.opts.Log.Info("temp user created", "temp_user", e.name, "sub", k.Subject, "user", k.Email, "level", k.Level.String(), "roles", k.Roles)
 	}
-	var err error
-	if stmt := grantTables(k, e.name); stmt != "" {
+	if stmt := grantTables(k, e.name); err == nil && stmt != "" {
 		if err = m.admin.Exec(ctx, stmt); err != nil {
 			err = &StepError{Step: "grant tables to temp user", Err: err}
 		}

@@ -25,6 +25,10 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("clickhouse code %d: %s", e.Code, e.Message) }
 
+// IdleConnTimeout is how long an HTTP connection to ClickHouse is kept for reuse. What sits in front of a
+// server may drop an idle one unannounced, for example after 10 s, and the next request on it fails.
+const IdleConnTimeout = 3 * time.Second
+
 // Admin runs single statements on one instance's HTTP interface as the admin login.
 type Admin struct {
 	in     chconfig.Instance
@@ -43,7 +47,7 @@ func NewAdmin(in chconfig.Instance) (*Admin, error) {
 	}
 	return &Admin{in: in, url: in.HTTP, client: &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: tlsConfig, MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute},
+		Transport: &http.Transport{TLSClientConfig: tlsConfig, MaxIdleConnsPerHost: 8, IdleConnTimeout: IdleConnTimeout},
 	}}, nil
 }
 
@@ -153,6 +157,9 @@ func (a *Admin) runURL(ctx context.Context, u, user, password, stmt string, row 
 		return err
 	}
 	req.SetBasicAuth(user, password)
+	// Never sent: it lets the transport send again when a reused connection turns out dead. The first one
+	// may still have run, so every statement of Admin must be safe to run twice.
+	req.Header["Idempotency-Key"] = nil
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return err

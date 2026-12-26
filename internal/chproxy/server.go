@@ -91,7 +91,7 @@ func New(cfg *chconfig.Config, verifier *token.Verifier, store *rbac.Store, tlsC
 		}
 		inst := &instance{
 			cfg: in, admin: admin, httpURL: u,
-			transport: &http.Transport{TLSClientConfig: upTLS, MaxIdleConnsPerHost: 64, IdleConnTimeout: time.Minute, DisableCompression: true},
+			transport: &http.Transport{TLSClientConfig: upTLS, MaxIdleConnsPerHost: 64, IdleConnTimeout: chusers.IdleConnTimeout, DisableCompression: true},
 			users: chusers.NewManager(admin, in, chusers.Options{
 				LeaseDuration: time.Duration(l.LeaseDuration), MaxConnectionAge: time.Duration(l.MaxConnectionAge),
 				IdleTTL: time.Duration(l.TempUserIdleTTL), MaxRefs: l.MaxConnectionsPerTempUser, Log: log,
